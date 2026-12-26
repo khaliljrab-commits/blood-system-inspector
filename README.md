@@ -3,6 +3,8 @@
 A lightweight, local-only Windows hardware and health dashboard written in [Blood](https://blood-lang.org).
 It shows live CPU, per-core load, memory, GPU, storage, network, battery, and thermal readings in a dark crimson UI, flags sustained problems with configurable alert rules, shows process trees with guarded batch termination, logs sessions to CSV, and exports text, HTML, or JSON reports.
 
+**Repository:** https://github.com/khaliljrab-commits/blood-system-inspector · **License:** MIT · **Release:** 1.0.0
+
 ![Blood System Inspector dashboard](docs/screenshot-dashboard.png)
 
 ## Features
