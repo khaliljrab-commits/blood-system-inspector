@@ -1,0 +1,197 @@
+/// Canvas-drawn icons and brand mark for the dark reference UI.
+namespace inspector.app
+
+@derive(Copy, Eq)
+pub enum Glyph {
+    Home,
+    Chip,
+    Memory,
+    Fan,
+    Drive,
+    Wifi,
+    Bolt,
+    List,
+    Pulse,
+    Doc,
+    Sliders,
+    Monitor,
+    Bars,
+    Heart,
+}
+
+pub fn page_glyph(page: Page) -> Glyph {
+    match page {
+        .Dashboard => .Home,
+        .Cpu => .Chip,
+        .Memory => .Memory,
+        .Gpu => .Fan,
+        .Storage => .Drive,
+        .Network => .Wifi,
+        .Power => .Bolt,
+        .Processes => .List,
+        .Diagnostics => .Pulse,
+        .Reports => .Doc,
+        .Settings => .Sliders,
+    }
+}
+
+priv fn seg(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, s: f32, x0: f32, y0: f32, x1: f32, y1: f32) {
+    c.line(ui.canvas.Pt.new(x0 * s, y0 * s), ui.canvas.Pt.new(x1 * s, y1 * s), st)
+}
+
+priv fn poly(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, s: f32, pts: [f32]) {
+    let points = pts.len() / 2u64
+    for i in 0..(points - 1u64) {
+        let x0 = pts[i * 2u64]
+        let y0 = pts[i * 2u64 + 1u64]
+        let x1 = pts[(i + 1u64) * 2u64]
+        let y1 = pts[(i + 1u64) * 2u64 + 1u64]
+        c.line(ui.canvas.Pt.new(x0 * s, y0 * s), ui.canvas.Pt.new(x1 * s, y1 * s), st)
+    }
+}
+
+priv fn rect_ring(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, s: f32, x0: f32, y0: f32, x1: f32, y1: f32) {
+    poly(mut c, st, s, [x0, y0, x1, y0, x1, y1, x0, y1, x0, y0])
+}
+
+priv fn ring(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, s: f32, x: f32, y: f32, r: f32) {
+    c.arc(ui.canvas.Pt.new(x * s, y * s), r * s, 0.0, 6.283185, st)
+}
+
+/// Draws a 20x20 design-space line icon in `tint` at `size` points.
+pub fn glyph_icon(mut v: ui.View<Msg>, key: str, glyph: Glyph, tint: ui.Color, size: f32) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let s: f32 = size / 20.0
+        let st = ui.canvas.StrokeStyle { width: 1.7, ink: tint }
+        match glyph {
+            .Home => {
+                poly(mut c, st, s, [2.0, 9.4, 10.0, 2.4, 18.0, 9.4])
+                poly(mut c, st, s, [4.6, 8.2, 4.6, 17.3, 15.4, 17.3, 15.4, 8.2])
+                poly(mut c, st, s, [8.3, 17.3, 8.3, 12.0, 11.7, 12.0, 11.7, 17.3])
+            },
+            .Chip => {
+                rect_ring(mut c, st, s, 5.2, 5.2, 14.8, 14.8)
+                rect_ring(mut c, st, s, 8.3, 8.3, 11.7, 11.7)
+                seg(mut c, st, s, 7.2, 2.6, 7.2, 5.2)
+                seg(mut c, st, s, 10.0, 2.6, 10.0, 5.2)
+                seg(mut c, st, s, 12.8, 2.6, 12.8, 5.2)
+                seg(mut c, st, s, 7.2, 14.8, 7.2, 17.4)
+                seg(mut c, st, s, 10.0, 14.8, 10.0, 17.4)
+                seg(mut c, st, s, 12.8, 14.8, 12.8, 17.4)
+                seg(mut c, st, s, 2.6, 7.2, 5.2, 7.2)
+                seg(mut c, st, s, 2.6, 10.0, 5.2, 10.0)
+                seg(mut c, st, s, 2.6, 12.8, 5.2, 12.8)
+                seg(mut c, st, s, 14.8, 7.2, 17.4, 7.2)
+                seg(mut c, st, s, 14.8, 10.0, 17.4, 10.0)
+                seg(mut c, st, s, 14.8, 12.8, 17.4, 12.8)
+            },
+            .Memory => {
+                rect_ring(mut c, st, s, 2.6, 6.0, 17.4, 14.0)
+                rect_ring(mut c, st, s, 5.4, 8.4, 8.6, 11.6)
+                rect_ring(mut c, st, s, 11.4, 8.4, 14.6, 11.6)
+                seg(mut c, st, s, 5.2, 14.0, 5.2, 16.4)
+                seg(mut c, st, s, 8.4, 14.0, 8.4, 16.4)
+                seg(mut c, st, s, 11.6, 14.0, 11.6, 16.4)
+                seg(mut c, st, s, 14.8, 14.0, 14.8, 16.4)
+            },
+            .Fan => {
+                ring(mut c, st, s, 10.0, 10.0, 7.2)
+                ring(mut c, st, s, 10.0, 10.0, 2.0)
+                seg(mut c, st, s, 11.9, 8.1, 14.6, 5.4)
+                seg(mut c, st, s, 8.1, 8.1, 5.4, 5.4)
+                seg(mut c, st, s, 11.9, 11.9, 14.6, 14.6)
+                seg(mut c, st, s, 8.1, 11.9, 5.4, 14.6)
+            },
+            .Drive => {
+                rect_ring(mut c, st, s, 3.4, 3.8, 16.6, 16.2)
+                seg(mut c, st, s, 3.4, 8.0, 16.6, 8.0)
+                seg(mut c, st, s, 3.4, 12.1, 16.6, 12.1)
+                seg(mut c, st, s, 13.0, 5.9, 14.6, 5.9)
+                seg(mut c, st, s, 13.0, 10.0, 14.6, 10.0)
+            },
+            .Wifi => {
+                poly(mut c, st, s, [2.8, 8.4, 10.0, 2.4, 17.2, 8.4])
+                poly(mut c, st, s, [6.1, 12.0, 10.0, 8.7, 13.9, 12.0])
+                ring(mut c, st, s, 10.0, 15.4, 1.25)
+            },
+            .Bolt => {
+                poly(mut c, st, s, [11.6, 1.6, 4.7, 11.2, 9.6, 11.2, 8.4, 18.4, 15.3, 8.8, 10.4, 8.8, 11.6, 1.6])
+            },
+            .List => {
+                for i in 0..3u64 {
+                    let y = 5.0 + i.to_f32() * 5.0
+                    ring(mut c, st, s, 4.2, y, 1.0)
+                    seg(mut c, st, s, 8.2, y, 17.0, y)
+                }
+            },
+            .Pulse => {
+                poly(mut c, st, s, [1.8, 10.8, 5.5, 10.8, 7.7, 5.0, 10.8, 15.8, 12.9, 10.8, 18.2, 10.8])
+            },
+            .Doc => {
+                poly(mut c, st, s, [5.0, 2.6, 12.8, 2.6, 15.8, 5.6, 15.8, 17.4, 5.0, 17.4, 5.0, 2.6])
+                poly(mut c, st, s, [12.8, 2.6, 12.8, 5.6, 15.8, 5.6])
+                seg(mut c, st, s, 7.8, 9.8, 13.0, 9.8)
+                seg(mut c, st, s, 7.8, 12.6, 13.0, 12.6)
+                seg(mut c, st, s, 7.8, 15.3, 11.2, 15.3)
+            },
+            .Sliders => {
+                seg(mut c, st, s, 2.6, 4.6, 17.4, 4.6)
+                seg(mut c, st, s, 13.4, 2.4, 13.4, 6.8)
+                seg(mut c, st, s, 2.6, 10.0, 17.4, 10.0)
+                seg(mut c, st, s, 6.6, 7.8, 6.6, 12.2)
+                seg(mut c, st, s, 2.6, 15.4, 17.4, 15.4)
+                seg(mut c, st, s, 11.4, 13.2, 11.4, 17.6)
+            },
+            .Monitor => {
+                rect_ring(mut c, st, s, 2.8, 4.0, 17.2, 13.2)
+                seg(mut c, st, s, 10.0, 13.2, 10.0, 16.6)
+                seg(mut c, st, s, 6.4, 16.8, 13.6, 16.8)
+            },
+            .Bars => {
+                seg(mut c, st, s, 5.0, 17.2, 5.0, 11.6)
+                seg(mut c, st, s, 10.0, 17.2, 10.0, 6.4)
+                seg(mut c, st, s, 15.0, 17.2, 15.0, 3.0)
+            },
+            .Heart => {
+                poly(mut c, st, s, [10.0, 17.2, 3.0, 10.4, 2.6, 8.4, 3.4, 6.4, 5.2, 5.0, 7.2, 4.8, 8.8, 5.6, 10.0, 7.0, 11.2, 5.6, 12.8, 4.8, 14.8, 5.0, 16.6, 6.4, 17.4, 8.4, 17.0, 10.4, 10.0, 17.2])
+            },
+        }
+    }
+}
+
+/// Right-pointing chevron used inside buttons and links.
+pub fn chevron_icon(mut v: ui.View<Msg>, key: str, tint: ui.Color, size: f32) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let s: f32 = size / 18.0
+        let st = ui.canvas.StrokeStyle { width: 1.9, ink: tint }
+        poly(mut c, st, s, [6.0, 3.0, 12.0, 9.0, 6.0, 15.0])
+    }
+}
+
+/// Filled red droplet brand mark.
+pub fn droplet_logo(mut v: ui.View<Msg>, key: str, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        let s: f32 = size / 20.0
+        // Tip of the droplet.
+        c.tri_solid(
+            ui.canvas.Pt.new(10.0 * s, 1.2 * s),
+            ui.canvas.Pt.new(4.7 * s, 8.9 * s),
+            ui.canvas.Pt.new(15.3 * s, 8.9 * s),
+            ink,
+            0u32,
+        )
+        // Rounded body.
+        let cx: f32 = 10.0
+        let cy: f32 = 12.2
+        let radius: f32 = 6.2
+        let segments: u64 = 18u64
+        for i in 0..segments {
+            let a0 = i.to_f32() / segments.to_f32() * 6.283185
+            let a1 = (i + 1u64).to_f32() / segments.to_f32() * 6.283185
+            let p0 = ui.canvas.Pt.new((cx + std.f32.cos(a0) * radius) * s, (cy + std.f32.sin(a0) * radius) * s)
+            let p1 = ui.canvas.Pt.new((cx + std.f32.cos(a1) * radius) * s, (cy + std.f32.sin(a1) * radius) * s)
+            let center = ui.canvas.Pt.new(cx * s, cy * s)
+            c.tri_solid(p0, p1, center, ink, 0u32)
+        }
+    }
+}

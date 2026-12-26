@@ -1,0 +1,17 @@
+/// FFI surface for the minimal storage native shim (`native/storage_win.c`).
+namespace inspector.platform
+
+pub shareable extern service StorageNative {
+    fn drive_count() -> i32 = "inspector_storage_drive_count";
+    fn drive_root(index: i32, @ptr buf: [u8], cap: u32) -> i32 = "inspector_storage_drive_root";
+    fn drive_kind(index: i32) -> u32 = "inspector_storage_drive_kind";
+    fn drive_space(index: i32, mut total: u64, mut available: u64, mut total_free: u64) -> i32 = "inspector_storage_drive_space";
+    fn drive_label(index: i32, @ptr buf: [u8], cap: u32) -> i32 = "inspector_storage_drive_label";
+    fn drive_filesystem(index: i32, @ptr buf: [u8], cap: u32) -> i32 = "inspector_storage_drive_filesystem";
+    fn drive_io(index: i32, mut read_bytes: u64, mut write_bytes: u64, mut read_count: u64, mut write_count: u64) -> i32 = "inspector_storage_drive_io";
+    fn drive_physical(index: i32, mut device: i32, mut partition: i32) -> i32 = "inspector_storage_drive_physical";
+    fn physical_model(device: i32, @ptr buf: [u8], cap: u32) -> i32 = "inspector_storage_physical_model";
+    fn physical_bus_type(device: i32) -> u32 = "inspector_storage_physical_bus_type";
+    fn physical_predict_failure(device: i32, mut predict: u32) -> i32 = "inspector_storage_physical_predict_failure";
+    fn physical_nvme_health(device: i32, @ptr buf: [u8], cap: u32) -> i32 = "inspector_storage_physical_nvme_health";
+}

@@ -1,0 +1,252 @@
+/// Session CSV logging: one row per monitoring tick, stored under %APPDATA%.
+namespace inspector.logging
+
+pub fn logs_dir() -> str needs { std.sys.Env } {
+    let out = std.text.with_capacity(200u64)
+    match std.sys.Env.var("APPDATA") {
+        .Some(base) => {
+            out.push(base)
+            out.push("\\BloodSystemInspector\\logs")
+        },
+        .None => match std.sys.Env.var("USERPROFILE") {
+            .Some(base) => {
+                out.push(base)
+                out.push("\\BloodSystemInspector\\logs")
+            },
+            .None => out.push("BloodSystemInspector-logs"),
+        },
+    }
+    out
+}
+
+pub fn csv_header() -> str {
+    "timestamp_ms,unix_seconds,uptime_s,cpu_percent,cpu_temp_c,memory_percent,memory_available_gib,primary_gpu_percent,primary_gpu_temp_c,system_drive_free_gib,system_drive_used_percent,disk_read_bps,disk_write_bps,network_download_bps,network_upload_bps,battery_percent,power_rate_mw,active_alerts,finding_count\n"
+}
+
+/// Local-time filename stamp such as "20261225-174501" (via the shell shim).
+pub fn local_stamp() -> str needs { inspector.platform.ShellNative } {
+    let buf: [u8; 32] = [0u8; 32]
+    let ok = inspector.platform.ShellNative.local_stamp(buf, 32u32) != 0i32
+    if !ok {
+        return "session"
+    }
+    let len = 0u64
+    while len < 32u64 && buf[len] != 0u8 {
+        len += 1u64
+    }
+    let parsed: Option<str> = try {
+        Option.Some(std.text.from_utf8_slice(buf[0..len])?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+    match parsed {
+        .Some(text) => text,
+        .None => "session",
+    }
+}
+
+/// Creates the logs directory, writes the CSV header, and returns the new session path.
+pub fn begin_session(stamp: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dir = logs_dir()
+    std.sys.Fs.make_dir_all(dir)?
+    let path = std.text.with_capacity(dir.len + 48u64)
+    path.push(dir)
+    path.push("\\session-")
+    path.push(stamp)
+    path.push(".csv")
+    std.sys.write_text(path, csv_header())?
+    path
+}
+
+priv fn one_decimal(value: f64) -> str {
+    let rounded = if value < 0.0 { 0.0 } else { value }
+    let tenths = ((rounded * 10.0) + 0.5).to_u64()
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction}"
+}
+
+priv fn gib_number(bytes: u64) -> str {
+    let tenths = (bytes * 10u64) / 1073741824u64
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction}"
+}
+
+priv fn opt_decimal(value: Option<f64>) -> str {
+    match value {
+        .Some(v) => one_decimal(v),
+        .None => "",
+    }
+}
+
+priv fn opt_int_rate(value: Option<f64>) -> str {
+    match value {
+        .Some(v) => {
+            let rounded: u64 = if v <= 0.0 { 0u64 } else { (v + 0.5).to_u64() }
+            std.text.show(rounded)
+        },
+        .None => "",
+    }
+}
+
+priv fn opt_uint(value: Option<u64>) -> str {
+    match value {
+        .Some(v) => std.text.show(v),
+        .None => "",
+    }
+}
+
+priv fn opt_int(value: Option<i32>) -> str {
+    match value {
+        .Some(v) => std.text.show(v),
+        .None => "",
+    }
+}
+
+/// Maximum rows written into a single session file before logging stops automatically.
+pub const MAX_SESSION_ROWS: u64 = 250000u64;
+
+/// Appends one CSV row line to an existing session file (native append write).
+pub fn append_row(path: str, row: str) -> bool needs { inspector.platform.ShellNative } {
+    let line = "${row}\n"
+    let ok = false
+    provide { std.mem.Arena } {
+        let written: Option<bool> = try {
+            let path_c = std.ffi.CStr.from_str(path)?
+            let text_c = std.ffi.CStr.from_str(line)?
+            Option.Some(inspector.platform.ShellNative.append_text(path_c, text_c) != 0i32)
+        } catch {
+            std.Malformed { .. } => Option.None,
+        }
+        match written {
+            .Some(value) => ok = value,
+            .None => {},
+        }
+    }
+    ok
+}
+
+/// Builds one CSV row (no trailing newline) for the given snapshot.
+pub fn csv_row(
+    snapshot: inspector.monitor.SystemSnapshot,
+    unix_seconds: i64,
+    active_alerts: u64,
+    finding_count: u64,
+) -> str {
+    let out = std.text.with_capacity(256u64)
+    out.push(std.text.show(snapshot.timestamp_ms))
+    out.push(",")
+    out.push(std.text.show(unix_seconds))
+    out.push(",")
+    out.push(std.text.show(snapshot.timestamp_ms / 1000u64))
+    out.push(",")
+    out.push(opt_decimal(snapshot.cpu.usage_percent))
+    out.push(",")
+    out.push(opt_decimal(snapshot.cpu.temperature_c))
+    out.push(",")
+    match snapshot.memory {
+        .Some(memory) => {
+            out.push(one_decimal(memory.usage_percent))
+            out.push(",")
+            out.push(gib_number(memory.available_bytes))
+        },
+        .None => out.push(","),
+    }
+    out.push(",")
+
+    let gpu_ix = 0u64
+    let best_vram = 0u64
+    for i in 0..snapshot.gpus.len() {
+        if snapshot.gpus[i].dedicated_video_memory_bytes > best_vram {
+            best_vram = snapshot.gpus[i].dedicated_video_memory_bytes
+            gpu_ix = i
+        }
+    }
+    let gpu_util: Option<f64> = if snapshot.gpus.len() > 0u64 {
+        snapshot.gpus[gpu_ix].utilization_percent
+    } else {
+        Option.None
+    }
+    let gpu_temp: Option<f64> = if snapshot.gpus.len() > 0u64 {
+        snapshot.gpus[gpu_ix].temperature_c
+    } else {
+        Option.None
+    }
+    out.push(opt_decimal(gpu_util))
+    out.push(",")
+    out.push(opt_decimal(gpu_temp))
+    out.push(",")
+
+    let drive_ix = 0u64
+    for i in 0..snapshot.drives.len() {
+        if snapshot.drives[i].root == "C:\\" {
+            drive_ix = i
+            break
+        }
+    }
+    let (drive_free, drive_used, drive_read, drive_write): (Option<u64>, Option<f64>, Option<f64>, Option<f64>) = if snapshot.drives.len() > 0u64 {
+        let drive = snapshot.drives[drive_ix]
+        (
+            drive.available_bytes,
+            drive.usage_percent,
+            drive.read_bytes_per_sec,
+            drive.write_bytes_per_sec,
+        )
+    } else {
+        (Option.None, Option.None, Option.None, Option.None)
+    }
+    match drive_free {
+        .Some(bytes) => out.push(gib_number(bytes)),
+        .None => {},
+    }
+    out.push(",")
+    out.push(opt_decimal(drive_used))
+    out.push(",")
+    out.push(opt_int_rate(drive_read))
+    out.push(",")
+    out.push(opt_int_rate(drive_write))
+    out.push(",")
+
+    let net_down: Option<f64> = Option.None
+    let net_up: Option<f64> = Option.None
+    let best_down = -1.0
+    for i in 0..snapshot.network.len() {
+        let adapter = snapshot.network[i]
+        match adapter.download_bps {
+            .Some(rate) => {
+                if rate > best_down {
+                    best_down = rate
+                    net_down = Option.Some(rate)
+                    net_up = adapter.upload_bps
+                }
+            },
+            .None => {},
+        }
+    }
+    out.push(opt_int_rate(net_down))
+    out.push(",")
+    out.push(opt_int_rate(net_up))
+    out.push(",")
+
+    let battery_percent: Option<u64> = match snapshot.power {
+        .Some(power) => match power.battery_percent {
+            .Some(percent) => Option.Some(percent.to_u64()),
+            .None => Option.None,
+        },
+        .None => Option.None,
+    }
+    let power_rate: Option<i32> = match snapshot.power {
+        .Some(power) => power.rate_mw,
+        .None => Option.None,
+    }
+    out.push(opt_uint(battery_percent))
+    out.push(",")
+    out.push(opt_int(power_rate))
+    out.push(",")
+    out.push(std.text.show(active_alerts))
+    out.push(",")
+    out.push(std.text.show(finding_count))
+    out
+}
+

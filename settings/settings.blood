@@ -1,0 +1,385 @@
+/// Persistent user preferences stored under %APPDATA%\BloodSystemInspector.
+namespace inspector.settings
+
+@derive(Copy, Eq)
+pub enum SampleInterval {
+    HalfSecond,
+    OneSecond,
+    TwoSeconds,
+}
+
+pub fn SampleInterval.millis(interval: SampleInterval) -> u64 {
+    match interval {
+        .HalfSecond => 500u64,
+        .OneSecond => 1000u64,
+        .TwoSeconds => 2000u64,
+    }
+}
+
+pub fn SampleInterval.label(interval: SampleInterval) -> str {
+    match interval {
+        .HalfSecond => "0.5 s",
+        .OneSecond => "1 s",
+        .TwoSeconds => "2 s",
+    }
+}
+
+pub fn sample_interval_from_ms(ms: u64) -> SampleInterval {
+    if ms == 500u64 {
+        .HalfSecond
+    } else if ms == 2000u64 {
+        .TwoSeconds
+    } else {
+        .OneSecond
+    }
+}
+
+@derive(Copy, Eq)
+pub enum AlertRule {
+    Cpu,
+    Memory,
+    Temperature,
+    Disk,
+    Battery,
+}
+
+pub fn AlertRule.label(rule: AlertRule) -> str {
+    match rule {
+        .Cpu => "CPU usage",
+        .Memory => "Memory usage",
+        .Temperature => "CPU thermal zone",
+        .Disk => "Disk used",
+        .Battery => "Low battery",
+    }
+}
+
+pub fn AlertRule.unit(rule: AlertRule) -> str {
+    match rule {
+        .Temperature => "C",
+        .Cpu => "%",
+        .Memory => "%",
+        .Disk => "%",
+        .Battery => "%",
+    }
+}
+
+pub fn AlertRule.min_threshold(rule: AlertRule) -> u32 {
+    match rule {
+        .Cpu => 5u32,
+        .Memory => 10u32,
+        .Temperature => 40u32,
+        .Disk => 50u32,
+        .Battery => 5u32,
+    }
+}
+
+pub fn AlertRule.max_threshold(rule: AlertRule) -> u32 {
+    match rule {
+        .Cpu => 99u32,
+        .Memory => 99u32,
+        .Temperature => 110u32,
+        .Disk => 99u32,
+        .Battery => 50u32,
+    }
+}
+
+@derive(Copy)
+pub struct AlertRuleConfig {
+    pub enabled: bool = true
+    pub threshold: u32 = 85
+    pub seconds: u32 = 5
+}
+
+@derive(Copy)
+pub struct AlertPreferences {
+    pub cpu: AlertRuleConfig = AlertRuleConfig { enabled: true, threshold: 85, seconds: 5 }
+    pub memory: AlertRuleConfig = AlertRuleConfig { enabled: true, threshold: 90, seconds: 5 }
+    pub temperature: AlertRuleConfig = AlertRuleConfig { enabled: true, threshold: 90, seconds: 10 }
+    pub disk: AlertRuleConfig = AlertRuleConfig { enabled: true, threshold: 90, seconds: 10 }
+    pub battery: AlertRuleConfig = AlertRuleConfig { enabled: true, threshold: 20, seconds: 10 }
+}
+
+pub fn AlertPreferences.rule(prefs: AlertPreferences, rule: AlertRule) -> AlertRuleConfig {
+    match rule {
+        .Cpu => prefs.cpu,
+        .Memory => prefs.memory,
+        .Temperature => prefs.temperature,
+        .Disk => prefs.disk,
+        .Battery => prefs.battery,
+    }
+}
+
+pub fn AlertPreferences.set_rule(prefs: AlertPreferences, rule: AlertRule, config: AlertRuleConfig) -> AlertPreferences {
+    let out = prefs
+    match rule {
+        .Cpu => out.cpu = config,
+        .Memory => out.memory = config,
+        .Temperature => out.temperature = config,
+        .Disk => out.disk = config,
+        .Battery => out.battery = config,
+    }
+    out
+}
+
+priv fn clamp_i64(value: i64, low: i64, high: i64) -> i64 {
+    if value < low {
+        low
+    } else if value > high {
+        high
+    } else {
+        value
+    }
+}
+
+pub fn AlertPreferences.adjust_threshold(prefs: AlertPreferences, rule: AlertRule, delta: i32) -> AlertPreferences {
+    let config = prefs.rule(rule)
+    let next = clamp_i64(
+        config.threshold.to_i64() + delta.to_i64(),
+        rule.min_threshold().to_i64(),
+        rule.max_threshold().to_i64(),
+    ).to_u32()
+    prefs.set_rule(rule, AlertRuleConfig { enabled: config.enabled, threshold: next, seconds: config.seconds })
+}
+
+pub fn AlertPreferences.adjust_seconds(prefs: AlertPreferences, rule: AlertRule, delta: i32) -> AlertPreferences {
+    let config = prefs.rule(rule)
+    let next = clamp_i64(config.seconds.to_i64() + delta.to_i64(), 1i64, 300i64).to_u32()
+    prefs.set_rule(rule, AlertRuleConfig { enabled: config.enabled, threshold: config.threshold, seconds: next })
+}
+
+pub fn AlertPreferences.set_enabled(prefs: AlertPreferences, rule: AlertRule, enabled: bool) -> AlertPreferences {
+    let config = prefs.rule(rule)
+    prefs.set_rule(rule, AlertRuleConfig { enabled, threshold: config.threshold, seconds: config.seconds })
+}
+
+pub struct AppSettings {
+    pub threshold_profile: inspector.diagnostics.ThresholdProfile = .Balanced
+    pub sample_interval: SampleInterval = .OneSecond
+    pub ignore_processes: str = ""
+    pub protected_processes: str = ""
+    pub report_dir: str = ""
+    pub alerts_enabled: bool = true
+    pub close_to_tray: bool = true
+    pub high_contrast: bool = false
+    pub alert_prefs: AlertPreferences = AlertPreferences {}
+}
+
+pub fn parse_profile(value: str) -> Option<inspector.diagnostics.ThresholdProfile> {
+    let text = value.trim()
+    if text == "Balanced" || text == "balanced" {
+        Option.Some(.Balanced)
+    } else if text == "Strict" || text == "strict" {
+        Option.Some(.Strict)
+    } else if text == "Relaxed" || text == "relaxed" {
+        Option.Some(.Relaxed)
+    } else {
+        Option.None
+    }
+}
+
+priv fn parse_u32(text: str) -> Option<u32> {
+    let trimmed = text.trim()
+    if trimmed.is_empty() || trimmed.len() > 9u64 {
+        return Option.None
+    }
+    let value: u64 = 0u64
+    for i in 0..trimmed.len() {
+        let byte = trimmed.byte(i)
+        if byte < 48u8 || byte > 57u8 {
+            return Option.None
+        }
+        value = value * 10u64 + (byte - 48u8).to_u64()
+    }
+    if value > 4294967295u64 {
+        return Option.None
+    }
+    Option.Some(value.to_u32())
+}
+
+priv fn parse_rule(text: str, rule: AlertRule, fallback: AlertRuleConfig) -> AlertRuleConfig {
+    let parts = text.trim().split(":")
+    if parts.len() != 3u64 {
+        return fallback
+    }
+    let mode = parts[0].trim()
+    let threshold = match parse_u32(parts[1]) {
+        .Some(value) => value,
+        .None => fallback.threshold,
+    }
+    let seconds = match parse_u32(parts[2]) {
+        .Some(value) => value,
+        .None => fallback.seconds,
+    }
+    let enabled = if mode == "on" || mode == "true" || mode == "1" {
+        true
+    } else if mode == "off" || mode == "false" || mode == "0" {
+        false
+    } else {
+        fallback.enabled
+    }
+    AlertRuleConfig {
+        enabled,
+        threshold: clamp_i64(threshold.to_i64(), rule.min_threshold().to_i64(), rule.max_threshold().to_i64()).to_u32(),
+        seconds: clamp_i64(seconds.to_i64(), 1i64, 300i64).to_u32(),
+    }
+}
+
+priv fn push_rule(mut out: str, key: str, config: AlertRuleConfig) {
+    let mode: str = if config.enabled { "on" } else { "off" }
+    out.push("\n")
+    out.push(key)
+    out.push("=")
+    out.push(mode)
+    out.push(":")
+    out.push(std.text.show(config.threshold))
+    out.push(":")
+    out.push(std.text.show(config.seconds))
+}
+
+pub fn serialize(settings: AppSettings) -> str {
+    let out = std.text.with_capacity(256u64)
+    out.push("profile=")
+    out.push(settings.threshold_profile.label())
+    out.push("\nsample_ms=")
+    out.push(std.text.show(settings.sample_interval.millis()))
+    out.push("\nreport_dir=")
+    out.push(settings.report_dir.trim())
+    out.push("\nignore=")
+    out.push(settings.ignore_processes.trim())
+    out.push("\nprotect=")
+    out.push(settings.protected_processes.trim())
+    let alerts_value: str = if settings.alerts_enabled {
+        "on"
+    } else {
+        "off"
+    }
+    out.push("\nalerts=")
+    out.push(alerts_value)
+    let tray_value: str = if settings.close_to_tray { "on" } else { "off" }
+    out.push("\nclose_to_tray=")
+    out.push(tray_value)
+    let contrast_value: str = if settings.high_contrast { "on" } else { "off" }
+    out.push("\nhigh_contrast=")
+    out.push(contrast_value)
+    let prefs = settings.alert_prefs
+    push_rule(mut out, "alert_cpu", prefs.cpu)
+    push_rule(mut out, "alert_memory", prefs.memory)
+    push_rule(mut out, "alert_temp", prefs.temperature)
+    push_rule(mut out, "alert_disk", prefs.disk)
+    push_rule(mut out, "alert_battery", prefs.battery)
+    out.push("\n")
+    out
+}
+
+pub fn parse(text: str) -> AppSettings {
+    let settings = AppSettings {}
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with("profile=") {
+            let value = trimmed[8..trimmed.len].trim()
+            match parse_profile(value) {
+                .Some(profile) => settings.threshold_profile = profile,
+                .None => {},
+            }
+        } else if trimmed.starts_with("sample_ms=") {
+            let value = trimmed[10..trimmed.len].trim()
+            let ms: u64 = if value == "500" {
+                500u64
+            } else if value == "2000" {
+                2000u64
+            } else {
+                1000u64
+            }
+            settings.sample_interval = sample_interval_from_ms(ms)
+        } else if trimmed.starts_with("report_dir=") {
+            let value = trimmed[11..trimmed.len].trim()
+            settings.report_dir = value.clone()
+        } else if trimmed.starts_with("ignore=") {
+            let value = trimmed[7..trimmed.len].trim()
+            settings.ignore_processes = value.clone()
+        } else if trimmed.starts_with("protect=") {
+            let value = trimmed[8..trimmed.len].trim()
+            settings.protected_processes = value.clone()
+        } else if trimmed.starts_with("alerts=") {
+            let value = trimmed[7..trimmed.len].trim()
+            settings.alerts_enabled = value == "on" || value == "true" || value == "1"
+        } else if trimmed.starts_with("close_to_tray=") {
+            let value = trimmed[14..trimmed.len].trim()
+            settings.close_to_tray = value == "on" || value == "true" || value == "1"
+        } else if trimmed.starts_with("high_contrast=") {
+            let value = trimmed[14..trimmed.len].trim()
+            settings.high_contrast = value == "on" || value == "true" || value == "1"
+        } else if trimmed.starts_with("alert_cpu=") {
+            let value = trimmed[10..trimmed.len].trim()
+            let parsed = parse_rule(value, .Cpu, settings.alert_prefs.rule(.Cpu))
+            settings.alert_prefs = settings.alert_prefs.set_rule(.Cpu, parsed)
+        } else if trimmed.starts_with("alert_memory=") {
+            let value = trimmed[13..trimmed.len].trim()
+            let parsed = parse_rule(value, .Memory, settings.alert_prefs.rule(.Memory))
+            settings.alert_prefs = settings.alert_prefs.set_rule(.Memory, parsed)
+        } else if trimmed.starts_with("alert_temp=") {
+            let value = trimmed[11..trimmed.len].trim()
+            let parsed = parse_rule(value, .Temperature, settings.alert_prefs.rule(.Temperature))
+            settings.alert_prefs = settings.alert_prefs.set_rule(.Temperature, parsed)
+        } else if trimmed.starts_with("alert_disk=") {
+            let value = trimmed[11..trimmed.len].trim()
+            let parsed = parse_rule(value, .Disk, settings.alert_prefs.rule(.Disk))
+            settings.alert_prefs = settings.alert_prefs.set_rule(.Disk, parsed)
+        } else if trimmed.starts_with("alert_battery=") {
+            let value = trimmed[14..trimmed.len].trim()
+            let parsed = parse_rule(value, .Battery, settings.alert_prefs.rule(.Battery))
+            settings.alert_prefs = settings.alert_prefs.set_rule(.Battery, parsed)
+        }
+    }
+    settings
+}
+
+/// Application data folder (%APPDATA%\BloodSystemInspector).
+pub fn data_dir() -> str needs { std.sys.Env } {
+    let out = std.text.with_capacity(160u64)
+    match std.sys.Env.var("APPDATA") {
+        .Some(base) => {
+            out.push(base)
+            out.push("\\BloodSystemInspector")
+        },
+        .None => match std.sys.Env.var("USERPROFILE") {
+            .Some(base) => {
+                out.push(base)
+                out.push("\\BloodSystemInspector")
+            },
+            .None => out.push("BloodSystemInspector"),
+        },
+    }
+    out
+}
+
+pub fn settings_path() -> str needs { std.sys.Env } {
+    let dir = data_dir()
+    let out = std.text.with_capacity(dir.len + 16u64)
+    out.push(dir)
+    out.push("\\settings.txt")
+    out
+}
+
+pub fn load() -> AppSettings needs { std.sys.Fs, std.sys.Env } {
+    let path = settings_path()
+    let loaded: Option<str> = try {
+        Option.Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+        std.Malformed { .. } => Option.None,
+    }
+    match loaded {
+        .Some(text) => parse(text),
+        .None => AppSettings {},
+    }
+}
+
+pub fn save(settings: AppSettings) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dir = data_dir()
+    std.sys.Fs.make_dir_all(dir)?
+    let path = settings_path()
+    let text = serialize(settings)
+    std.sys.write_text(path, text)?
+}
+

@@ -1,0 +1,88 @@
+/// System firmware, motherboard, and Windows version information from the registry.
+namespace inspector.detect
+
+pub struct MachineInfo {
+    pub windows_product: Option<str>
+    pub windows_version: Option<str>
+    pub windows_build: Option<str>
+    pub windows_ubr: Option<u32>
+    pub manufacturer: Option<str>
+    pub model: Option<str>
+    pub bios_vendor: Option<str>
+    pub bios_version: Option<str>
+    pub bios_date: Option<str>
+    pub board_vendor: Option<str>
+    pub board_product: Option<str>
+}
+
+priv fn read_machine_string(subkey: std.ffi.CStr, value: std.ffi.CStr) -> Option<str> needs { inspector.platform.WinSys } {
+    let buf: [u8; 512] = [0u8; 512]
+    let size: u32 = 512u32
+    let rc = inspector.platform.WinSys.reg_get_value_a(
+        inspector.platform.HKEY_LOCAL_MACHINE,
+        subkey,
+        value,
+        inspector.platform.RRF_RT_REG_SZ,
+        Option<std.ffi.Ptr<u32>>.None,
+        buf,
+        mut size,
+    )
+    if rc != 0 || size == 0u32 || size > 512u32 {
+        return Option.None
+    }
+    let len = (size - 1u32).to_u64()
+    let parsed: Option<str> = try {
+        Option.Some(std.text.from_utf8_slice(buf[0..len])?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+    match parsed {
+        .Some(text) => {
+            let trimmed = text.trim()
+            if trimmed.is_empty() {
+                Option.None
+            } else {
+                Option.Some(trimmed)
+            }
+        },
+        .None => Option.None,
+    }
+}
+
+priv fn read_machine_u32(subkey: std.ffi.CStr, value: std.ffi.CStr) -> Option<u32> needs { inspector.platform.WinSys } {
+    let buf: [u8; 4] = [0u8; 4]
+    let size: u32 = 4u32
+    let rc = inspector.platform.WinSys.reg_get_value_a(
+        inspector.platform.HKEY_LOCAL_MACHINE,
+        subkey,
+        value,
+        inspector.platform.RRF_RT_REG_DWORD,
+        Option<std.ffi.Ptr<u32>>.None,
+        buf,
+        mut size,
+    )
+    if rc != 0 || size != 4u32 {
+        return Option.None
+    }
+    Option.Some(inspector.platform.le_u32(buf, 0u64))
+}
+
+pub fn machine_info() -> MachineInfo needs { inspector.platform.WinSys } {
+    let windows_version = match read_machine_string(c"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", c"DisplayVersion") {
+        .Some(text) => Option.Some(text),
+        .None => read_machine_string(c"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", c"ReleaseId"),
+    }
+    MachineInfo {
+        windows_product: read_machine_string(c"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", c"ProductName"),
+        windows_version,
+        windows_build: read_machine_string(c"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", c"CurrentBuildNumber"),
+        windows_ubr: read_machine_u32(c"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", c"UBR"),
+        manufacturer: read_machine_string(c"HARDWARE\\DESCRIPTION\\System\\BIOS", c"SystemManufacturer"),
+        model: read_machine_string(c"HARDWARE\\DESCRIPTION\\System\\BIOS", c"SystemProductName"),
+        bios_vendor: read_machine_string(c"HARDWARE\\DESCRIPTION\\System\\BIOS", c"BIOSVendor"),
+        bios_version: read_machine_string(c"HARDWARE\\DESCRIPTION\\System\\BIOS", c"BIOSVersion"),
+        bios_date: read_machine_string(c"HARDWARE\\DESCRIPTION\\System\\BIOS", c"BIOSReleaseDate"),
+        board_vendor: read_machine_string(c"HARDWARE\\DESCRIPTION\\System\\BIOS", c"BaseBoardManufacturer"),
+        board_product: read_machine_string(c"HARDWARE\\DESCRIPTION\\System\\BIOS", c"BaseBoardProduct"),
+    }
+}

@@ -1,0 +1,485 @@
+namespace inspector.app
+
+pub fn metric_color(p: Palette, percent: f64) -> ui.Color {
+    if percent >= 92.0 {
+        p.critical
+    } else if percent >= 80.0 {
+        p.warning
+    } else {
+        p.accent
+    }
+}
+
+pub fn severity_color(p: Palette, severity: Option<inspector.diagnostics.Severity>) -> ui.Color {
+    match severity {
+        .Some(.Critical) => p.critical,
+        .Some(.High) => p.accent,
+        .Some(.Medium) => p.warning,
+        .Some(.Low) => p.muted,
+        .None => p.accent,
+    }
+}
+
+pub fn space_color(p: Palette, status: inspector.detect.SpaceStatus) -> ui.Color {
+    match status {
+        .Ok => p.accent,
+        .Low => p.warning,
+        .Critical => p.critical,
+        .Unknown => p.muted,
+    }
+}
+
+pub fn health_color(p: Palette, status: inspector.detect.HealthStatus) -> ui.Color {
+    match status {
+        .Healthy => p.accent,
+        .Warning => p.warning,
+        .Failing => p.critical,
+        .Unavailable => p.muted,
+    }
+}
+
+pub fn progress_segments(mut v: ui.View<Msg>, key: str, fraction: f32, color: ui.Color, p: Palette) {
+    let clamped = if fraction < 0.0 { 0.0 } else if fraction > 1.0 { 1.0 } else { fraction }
+    let active_st = v.style(ui.Style { bg: .Some(color), radius: 0.0 })
+    let idle_st = v.style(ui.Style { bg: .Some(p.surface_alt), radius: 0.0 })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(5.0), gap: 2.0 }) { mut v =>
+        for i in 0..24u64 {
+            let threshold = (i + 1u64).to_f32() / 24.0
+            let seg_st = if threshold <= clamped + 0.0001 { active_st } else { idle_st }
+            v.rect("s${i}", ui.Box { style: seg_st, w: .Fill, h: .Fill })
+        }
+    }
+}
+
+pub fn history_chart(mut v: ui.View<Msg>, key: str, history: [f32], color: ui.Color, p: Palette) {
+    let track_st = v.style(ui.Style { bg: .Some(p.surface_alt), radius: 0.0 })
+    let bar_dark_st = v.style(ui.Style { bg: .Some(p.accent_deep), radius: 0.0 })
+    let bar_lit_st = v.style(ui.Style { bg: .Some(color), radius: 0.0 })
+    let empty_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, ui.FACE_MONO) })
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(132.0) }) { mut v =>
+        v.rect("track", ui.Box { style: track_st, w: .Fill, h: .Fill })
+        if history.len() == 0u64 {
+            v.row("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("wait", "waiting for samples...", empty_st)
+            }
+        } else {
+            v.row("bars", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                align: .End,
+                gap: 2.0,
+                pad: ui.Insets.all(8.0),
+            }) { mut v =>
+                for i in 0..history.len() {
+                    let value = history[i]
+                    let percent = if value < 0.0 { 0.0 } else if value > 100.0 { 100.0 } else { value }
+                    let bar_h = 3.0 + percent / 100.0 * 108.0
+                    let bar_st = if i + 1u64 == history.len() { bar_lit_st } else { bar_dark_st }
+                    v.rect("b${i}", ui.Box { style: bar_st, w: .Fill, h: .Fixed(bar_h) })
+                }
+            }
+        }
+    }
+}
+
+pub fn chart_card(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    subtitle: str,
+    history: [f32],
+    color: ui.Color,
+    p: Palette,
+) {
+    let title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_BOLD), color: .Some(p.text) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(p.muted) })
+    v.col(key, ui.Box { style: v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 2.0,
+        pad: ui.Insets.all(16.0),
+    }), w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("title", title, title_st)
+            v.text("sub", subtitle, sub_st)
+        }
+        history_chart(mut v, "chart", history, color, p)
+    }
+}
+
+pub fn info_row(mut v: ui.View<Msg>, key: str, label: str, value: str, p: Palette) {
+    let label_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.muted) })
+    let value_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.code) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
+        v.text("label", label, label_st)
+        v.text("value", value, value_st)
+    }
+}
+
+pub fn nav_item(mut v: ui.View<Msg>, key: str, page: Page, active: bool, height: f32, p: Palette) {
+    let bg = if active { p.accent_soft } else { ui.Color.clear() }
+    let hover = if active { ui.Color.mix_srgb(p.accent_soft, p.accent, 0.2) } else { p.surface_alt }
+    let pressed = if active { ui.Color.mix_srgb(p.accent_soft, p.accent, 0.32) } else { ui.Color.mix_srgb(p.surface_alt, p.text, 0.06) }
+    let nav_st = v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(hover),
+        pressed_bg: .Some(pressed),
+        radius: 1.0,
+        pad: ui.Insets.xy(10.0, 0.0),
+    })
+    let bar_st = v.style(ui.Style { bg: .Some(if active { p.accent } else { ui.Color.clear() }), radius: 0.0 })
+    let label_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MONO),
+        color: .Some(if active { p.text } else { ui.Color.mix_srgb(p.text, p.muted, 0.45) }),
+    })
+    let icon_color = if active { p.accent_bright } else { p.muted }
+    v.row(key, ui.Box { style: nav_st, w: .Fill, h: .Fixed(height), align: .Center, gap: 8.0 }) { mut v =>
+        v.on_click(.SelectPage(page))
+        v.rect("mark", ui.Box { style: bar_st, w: .Fixed(3.0), h: .Fixed(18.0) })
+        glyph_icon(mut v, "icon", page_glyph(page), icon_color, 18.0)
+        v.text("label", page.label(), label_st)
+    }
+}
+
+pub fn panel_title(mut v: ui.View<Msg>, key: str, title: str, subtitle: str, p: Palette) {
+    let title_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_BOLD), color: .Some(p.text) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(p.muted) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.text("title", title, title_st)
+        if !subtitle.is_empty() {
+            v.text("sub", subtitle, sub_st)
+        }
+    }
+}
+
+/// Hero header: large title on the left, red site-style links on the right.
+/// On narrow windows the links move under the subtitle so nothing collides.
+pub fn page_header(mut v: ui.View<Msg>, s: AppState, p: Palette) {
+    let narrow = is_narrow_layout(s)
+    let title: str = if s.page == .Dashboard {
+        "Welcome back"
+    } else {
+        s.page.label()
+    }
+    let subtitle: str = if s.page == .Dashboard {
+        "How's your PC running today?"
+    } else {
+        s.page.subtitle()
+    }
+    let title_size: f32 = if narrow { 24.0 } else { 28.0 }
+    let sub_size: f32 = if narrow { 11.5 } else { 12.0 }
+    let title_st = v.style(ui.Style { font: ui.Font.sized(title_size, ui.FACE_BOLD), color: .Some(p.text) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(sub_size, ui.FACE_MONO), color: .Some(p.muted) })
+    let (first_label, first_target, second_label, second_target): (str, Page, str, Page) = if s.page == .Settings {
+        ("reports", .Reports, "diagnostics", .Diagnostics)
+    } else if s.page == .Diagnostics {
+        ("settings", .Settings, "reports", .Reports)
+    } else {
+        ("settings", .Settings, "diagnostics", .Diagnostics)
+    }
+    if narrow {
+        v.col("page-header", ui.Box {
+            w: .Fill,
+            h: .Hug,
+            gap: 2.0,
+            pad: ui.Insets { left: 0.0, right: 0.0, top: 2.0, bottom: 2.0 },
+        }) { mut v =>
+            v.text("title", title, title_st)
+            v.text("subtitle", subtitle, sub_st)
+            v.row("actions", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End, gap: 4.0 }) { mut v =>
+                ghost_link(mut v, "hdr-first", first_label, first_target, p, true)
+                ghost_link(mut v, "hdr-second", second_label, second_target, p, true)
+            }
+        }
+    } else {
+        v.row("page-header", ui.Box {
+            w: .Fill,
+            h: .Hug,
+            align: .End,
+            justify: .SpaceBetween,
+            gap: 14.0,
+            pad: ui.Insets { left: 0.0, right: 0.0, top: 2.0, bottom: 2.0 },
+        }) { mut v =>
+            v.col("titles", ui.Box { w: .Hug, h: .Hug, gap: 3.0 }) { mut v =>
+                v.text("title", title, title_st)
+                v.text("subtitle", subtitle, sub_st)
+            }
+            v.row("actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                ghost_link(mut v, "hdr-first", first_label, first_target, p, false)
+                ghost_link(mut v, "hdr-second", second_label, second_target, p, false)
+            }
+        }
+    }
+}
+
+pub fn metric_card(
+    mut v: ui.View<Msg>,
+    key: str,
+    target: Page,
+    title: str,
+    value: str,
+    detail: str,
+    fraction: Option<f32>,
+    color: ui.Color,
+    p: Palette,
+) {
+    let title_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(p.muted) })
+    let value_st = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_BOLD), color: .Some(p.text) })
+    let detail_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(p.muted) })
+    let dot_st = v.style(ui.Style { bg: .Some(color), radius: 4.0 })
+    v.col(key, ui.Box { style: v.style(ui.Style {
+        bg: .Some(p.surface),
+        hover_bg: .Some(p.surface_alt),
+        pressed_bg: .Some(p.surface_alt),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 2.0,
+        pad: ui.Insets.all(16.0),
+    }), w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.on_click(.SelectPage(target))
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.rect("dot", ui.Box { style: dot_st, w: .Fixed(7.0), h: .Fixed(7.0) })
+            v.text("title", title, title_st)
+        }
+        v.text("value", value, value_st)
+        if fraction is .Some(ratio) {
+            progress_segments(mut v, "bar", ratio, color, p)
+        }
+        v.text("detail", detail, detail_st)
+    }
+}
+
+/// Flat toggle pill: the active choice becomes a crimson stamp with ink-black text.
+pub fn pill_button(mut v: ui.View<Msg>, key: str, label: str, active: bool, move msg: Msg, p: Palette) {
+    let bg = if active { p.accent } else { p.surface }
+    let hover = if active { ui.Color.mix_srgb(p.accent, p.text, 0.12) } else { p.surface_alt }
+    let pressed = if active { ui.Color.mix_srgb(p.accent, p.text, 0.22) } else { ui.Color.mix_srgb(p.surface_alt, p.text, 0.08) }
+    let border = if active { p.accent } else { p.border }
+    let text_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MONO),
+        color: .Some(if active { p.bg } else { p.code }),
+    })
+    v.col(key, ui.Box { style: v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(hover),
+        pressed_bg: .Some(pressed),
+        border: .Some(border),
+        border_w: 1.0,
+        radius: 1.0,
+        pad: ui.Insets.xy(12.0, 0.0),
+    }), w: .Hug, h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.text("label", label, text_st)
+    }
+}
+
+pub fn action_button(mut v: ui.View<Msg>, key: str, label: str, bg: ui.Color, fg: ui.Color, move msg: Msg) {
+    let text_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(fg) })
+    v.col(key, ui.Box { style: v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(ui.Color.over_srgb(bg, fg, 0.12)),
+        pressed_bg: .Some(ui.Color.over_srgb(bg, fg, 0.22)),
+        radius: 1.0,
+        pad: ui.Insets.xy(12.0, 0.0),
+    }), w: .Hug, h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.text("label", label, text_st)
+    }
+}
+
+/// Reusable flat card style for dense pages.
+pub fn card_style(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 2.0,
+        pad: ui.Insets.all(16.0),
+    })
+}
+
+
+priv fn nice_chart_max(peak: f32) -> f32 {
+    if peak <= 1.0 {
+        1.0
+    } else if peak <= 2.0 {
+        2.0
+    } else if peak <= 5.0 {
+        5.0
+    } else if peak <= 10.0 {
+        10.0
+    } else if peak <= 20.0 {
+        20.0
+    } else if peak <= 50.0 {
+        50.0
+    } else if peak <= 100.0 {
+        100.0
+    } else if peak <= 200.0 {
+        200.0
+    } else if peak <= 500.0 {
+        500.0
+    } else {
+        1000.0
+    }
+}
+
+priv fn scale_label(value: f32) -> str {
+    if value >= 10.0 {
+        std.text.show(value.to_u64())
+    } else {
+        fmt_one_decimal(value.to_f64())
+    }
+}
+
+priv fn peak_label(value: f32, unit: str) -> str {
+    let number = fmt_one_decimal(value.to_f64())
+    if unit == "%" {
+        "${number}%"
+    } else if unit.is_empty() {
+        number
+    } else if value > 0.0 && value < 0.1 {
+        "<0.1 ${unit}"
+    } else {
+        "${number} ${unit}"
+    }
+}
+
+/// Bar chart for values reported in real units (degrees, MiB/s, watts).
+/// Each bar is scaled against `max_value`; pass 0.0 to auto-scale to a round ceiling.
+pub fn history_chart_scaled(mut v: ui.View<Msg>, key: str, history: [f32], max_value: f32, color: ui.Color, p: Palette) {
+    let track_st = v.style(ui.Style { bg: .Some(p.surface_alt), radius: 0.0 })
+    let bar_dark_st = v.style(ui.Style { bg: .Some(p.accent_deep), radius: 0.0 })
+    let bar_lit_st = v.style(ui.Style { bg: .Some(color), radius: 0.0 })
+    let empty_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(11.5, ui.FACE_MONO) })
+    let safe_max = if max_value <= 0.0 { 1.0 } else { max_value }
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(132.0) }) { mut v =>
+        v.rect("track", ui.Box { style: track_st, w: .Fill, h: .Fill })
+        if history.len() == 0u64 {
+            v.row("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("wait", "waiting for samples...", empty_st)
+            }
+        } else {
+            v.row("bars", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                align: .End,
+                gap: 2.0,
+                pad: ui.Insets.all(8.0),
+            }) { mut v =>
+                for i in 0..history.len() {
+                    let value = history[i]
+                    let ratio = if value <= 0.0 {
+                        0.0
+                    } else if value >= safe_max {
+                        1.0
+                    } else {
+                        value / safe_max
+                    }
+                    let bar_h = 3.0 + ratio * 108.0
+                    let bar_st = if i + 1u64 == history.len() { bar_lit_st } else { bar_dark_st }
+                    v.rect("b${i}", ui.Box { style: bar_st, w: .Fill, h: .Fixed(bar_h) })
+                }
+            }
+        }
+    }
+}
+
+/// Trend card for unit-bearing histories with peak and full-scale captions.
+pub fn trend_chart_card(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    subtitle: str,
+    history: [f32],
+    max_value: f32,
+    unit: str,
+    color: ui.Color,
+    p: Palette,
+) {
+    let title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_BOLD), color: .Some(p.text) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(p.muted) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.muted) })
+    let peak = 0.0f32
+    for i in 0..history.len() {
+        if history[i] > peak {
+            peak = history[i]
+        }
+    }
+    let auto = max_value <= 0.0
+    let scale = if auto { nice_chart_max(peak) } else { max_value }
+    v.col(key, ui.Box { style: v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 2.0,
+        pad: ui.Insets.all(16.0),
+    }), w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+            v.text("title", title, title_st)
+            v.text("sub", subtitle, sub_st)
+        }
+        if history.len() == 0u64 {
+            v.text("unavailable", "Unavailable - no readings collected in this session.", body_st)
+        } else {
+            let peak_text = peak_label(peak, unit)
+            let scale_text = if auto {
+                let label = scale_label(scale)
+                let suffix: str = if unit.is_empty() { "" } else { " ${unit}" }
+                "peak ${peak_text} - full scale ${label}${suffix}"
+            } else {
+                "peak ${peak_text}"
+            }
+            v.text("meta", scale_text, sub_st)
+            history_chart_scaled(mut v, "chart", history, scale, color, p)
+        }
+    }
+}
+
+
+/// Compact 40 pt bar chart for the mini monitor.
+pub fn mini_history_chart(mut v: ui.View<Msg>, key: str, history: [f32], color: ui.Color, p: Palette) {
+    let track_st = v.style(ui.Style { bg: .Some(p.surface_alt), radius: 0.0 })
+    let bar_dark_st = v.style(ui.Style { bg: .Some(p.accent_deep), radius: 0.0 })
+    let bar_lit_st = v.style(ui.Style { bg: .Some(color), radius: 0.0 })
+    let empty_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(10.0, ui.FACE_MONO) })
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(40.0) }) { mut v =>
+        v.rect("track", ui.Box { style: track_st, w: .Fill, h: .Fill })
+        if history.len() == 0u64 {
+            v.row("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("wait", "waiting for samples...", empty_st)
+            }
+        } else {
+            v.row("bars", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                align: .End,
+                gap: 1.0,
+                pad: ui.Insets.all(4.0),
+            }) { mut v =>
+                for i in 0..history.len() {
+                    let value = history[i]
+                    let percent = if value < 0.0 { 0.0 } else if value > 100.0 { 100.0 } else { value }
+                    let bar_h = 2.0 + percent / 100.0 * 31.0
+                    let bar_st = if i + 1u64 == history.len() { bar_lit_st } else { bar_dark_st }
+                    v.rect("b${i}", ui.Box { style: bar_st, w: .Fill, h: .Fixed(bar_h) })
+                }
+            }
+        }
+    }
+}
+
+/// Small card wrapper for a mini-monitor trend chart.
+pub fn mini_chart_card(mut v: ui.View<Msg>, key: str, title: str, history: [f32], color: ui.Color, p: Palette) {
+    let title_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_BOLD), color: .Some(p.muted) })
+    v.col(key, ui.Box { style: v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 1.0,
+        pad: ui.Insets.xy(8.0, 6.0),
+    }), w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("title", title, title_st)
+        mini_history_chart(mut v, "chart", history, color, p)
+    }
+}

@@ -1,0 +1,34 @@
+namespace inspector.detect
+
+test "battery health percentage" {
+    match battery_health_percent(50000u64, 45000u64) {
+        .Some(value) => {
+            let delta = value - 90.0
+            assert delta > -0.001 && delta < 0.001
+        },
+        .None => assert false,
+    }
+    assert battery_health_percent(0u64, 45000u64).is_none()
+    assert battery_health_percent(50000u64, 0u64).is_none()
+}
+
+test "real power detection" {
+    provide { inspector.platform.PowerNative } {
+        match power_info() {
+            .Some(info) => {
+                assert info.ac_online is .Some(_)
+                if info.battery_percent is .Some(percent) {
+                    assert percent <= 100u8
+                }
+                if info.health_percent is .Some(health) {
+                    assert health > 0.0 && health < 500.0
+                }
+                if info.battery_time_seconds is .Some(seconds) {
+                    assert seconds < 10000000u64
+                }
+            },
+            .None => assert false,
+        }
+    }
+}
+

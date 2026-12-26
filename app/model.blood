@@ -1,0 +1,731 @@
+/// UI state, navigation model, light lime-accent palette, and value formatting helpers.
+namespace inspector.app
+
+const HISTORY_LEN: u64 = 60u64
+pub const PROCESS_PAGE_SIZE: u64 = 25u64
+pub const APP_VERSION: str = "1.0.0"
+
+/// Designed window size used on large displays.
+pub const WINDOW_DESIGN_W: f32 = 980.0
+pub const WINDOW_DESIGN_H: f32 = 620.0
+/// Smallest supported client size; the sidebar switches to compact spacing below the design height
+/// and the layout stacks/reflows below the narrow-width breakpoint.
+pub const WINDOW_MIN_W: f32 = 760.0
+pub const WINDOW_MIN_H: f32 = 520.0
+/// Below this logical width the sidebar narrows and page content reflows for small screens.
+pub const NARROW_BREAKPOINT_W: f32 = 900.0
+
+@derive(Copy, Eq)
+pub enum Page {
+    Dashboard,
+    Cpu,
+    Memory,
+    Gpu,
+    Storage,
+    Network,
+    Power,
+    Processes,
+    Diagnostics,
+    Reports,
+    Settings,
+}
+
+pub fn Page.label(page: Page) -> str {
+    match page {
+        .Dashboard => "Dashboard",
+        .Cpu => "CPU",
+        .Memory => "Memory",
+        .Gpu => "GPU",
+        .Storage => "Storage",
+        .Network => "Network",
+        .Power => "Power",
+        .Processes => "Processes",
+        .Diagnostics => "Diagnostics",
+        .Reports => "Reports",
+        .Settings => "Settings",
+    }
+}
+
+pub fn Page.subtitle(page: Page) -> str {
+    match page {
+        .Dashboard => "System overview and live health at a glance",
+        .Cpu => "Processor identity, topology, frequency, and live load",
+        .Memory => "Physical memory usage and top consumers",
+        .Gpu => "Graphics adapters, memory, sensors, and driver details",
+        .Storage => "Drive capacity, activity, and health",
+        .Network => "Adapters, addresses, link speed, and live throughput",
+        .Power => "Battery charge, health, AC state, and power rate",
+        .Processes => "Running processes, tree view, details, and guarded batch termination",
+        .Diagnostics => "Detected issues, sustained alerts, and snooze controls",
+        .Reports => "Generated diagnostic report and export",
+        .Settings => "Profile, sampling, alert rules, lists, tray, logging, and export",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum ProcessSort {
+    Cpu,
+    Memory,
+}
+
+pub fn ProcessSort.label(sort: ProcessSort) -> str {
+    match sort {
+        .Cpu => "CPU",
+        .Memory => "Memory",
+    }
+}
+
+@derive(Eq)
+pub enum Msg {
+    SelectPage(Page)
+    MonitorTick
+    SetProcessQuery(str)
+    SetProcessSort(ProcessSort)
+    RequestTerminate(u32)
+    ConfirmTerminate
+    CancelTerminate
+    ProcessPagePrev
+    ProcessPageNext
+    SetThresholdProfile(inspector.diagnostics.ThresholdProfile)
+    SetSampleInterval(inspector.settings.SampleInterval)
+    SetIgnoreProcesses(str)
+    ApplyIgnoreProcesses
+    SetReportDir(str)
+    ApplyReportDir
+    SaveReport
+    SaveReportHtml
+    SaveReportJson
+    CopyReport
+    OpenReportFolder
+    SetAlertsEnabled(bool)
+    DismissAlerts
+    ClearAlertHistory
+    IgnoreFindingProcess(str)
+    ToggleLogging
+    ResetSettings
+    OpenDataFolder
+    WindowCloseRequested
+    SetCloseToTray(bool)
+    SetStartWithWindows(bool)
+    HideToTray
+    SelectProcess(u32)
+    ClearProcessDetails
+    ToggleProcessSelection(u32)
+    ClearProcessSelection
+    RequestTerminateSelected
+    ToggleSelectPage
+    ToggleProcessTree
+    SetProtectProcesses(str)
+    ApplyProtectProcesses
+    StepAlertThreshold(inspector.settings.AlertRule, i32)
+    StepAlertSeconds(inspector.settings.AlertRule, i32)
+    SetAlertRuleEnabled(inspector.settings.AlertRule, bool)
+    SnoozeAlerts(u32)
+    WindowChanged(f32, f32)
+    ToggleMiniMode
+    SetHighContrast(bool)
+}
+
+pub struct Palette {
+    pub bg: ui.Color
+    pub sidebar: ui.Color
+    pub surface: ui.Color
+    pub surface_alt: ui.Color
+    pub border: ui.Color
+    pub text: ui.Color
+    pub code: ui.Color
+    pub muted: ui.Color
+    pub accent: ui.Color
+    pub accent_bright: ui.Color
+    pub accent_soft: ui.Color
+    pub accent_deep: ui.Color
+    pub success: ui.Color
+    pub warning: ui.Color
+    pub critical: ui.Color
+}
+
+/// Palette sampled from blood-lang.org: ink-black sheet, crimson stamps, warm hairlines.
+pub fn Palette.bloodsite() -> Palette {
+    Palette {
+        bg: ui.Color.from_rgb(0x0A0A0Au32, 1.0),
+        sidebar: ui.Color.from_rgb(0x0D0C0Bu32, 1.0),
+        surface: ui.Color.from_rgb(0x131211u32, 1.0),
+        surface_alt: ui.Color.from_rgb(0x1B1918u32, 1.0),
+        border: ui.Color.from_rgb(0x2E2B28u32, 1.0),
+        text: ui.Color.from_rgb(0xF7F5F2u32, 1.0),
+        code: ui.Color.from_rgb(0xE3E1DDu32, 1.0),
+        muted: ui.Color.from_rgb(0x8A8782u32, 1.0),
+        accent: ui.Color.from_rgb(0xDC1F3Au32, 1.0),
+        accent_bright: ui.Color.from_rgb(0xFF4258u32, 1.0),
+        accent_soft: ui.Color.from_rgb(0x2A1114u32, 1.0),
+        accent_deep: ui.Color.from_rgb(0x531820u32, 1.0),
+        success: ui.Color.from_rgb(0xDC1F3Au32, 1.0),
+        warning: ui.Color.from_rgb(0xD1BC8Cu32, 1.0),
+        critical: ui.Color.from_rgb(0xFF4258u32, 1.0),
+    }
+}
+
+/// High-contrast palette for Windows Contrast Themes or the manual accessibility toggle:
+/// pure black surfaces, white text and borders, yellow accent, bright status hues.
+pub fn Palette.high_contrast() -> Palette {
+    Palette {
+        bg: ui.Color.from_rgb(0x000000u32, 1.0),
+        sidebar: ui.Color.from_rgb(0x000000u32, 1.0),
+        surface: ui.Color.from_rgb(0x000000u32, 1.0),
+        surface_alt: ui.Color.from_rgb(0x2E2E2Eu32, 1.0),
+        border: ui.Color.from_rgb(0xFFFFFFu32, 1.0),
+        text: ui.Color.from_rgb(0xFFFFFFu32, 1.0),
+        code: ui.Color.from_rgb(0xFFFFFFu32, 1.0),
+        muted: ui.Color.from_rgb(0xD6D6D6u32, 1.0),
+        accent: ui.Color.from_rgb(0xFFFF00u32, 1.0),
+        accent_bright: ui.Color.from_rgb(0xFFFF00u32, 1.0),
+        accent_soft: ui.Color.from_rgb(0x333300u32, 1.0),
+        accent_deep: ui.Color.from_rgb(0xB8A800u32, 1.0),
+        success: ui.Color.from_rgb(0x33FF99u32, 1.0),
+        warning: ui.Color.from_rgb(0xFFB000u32, 1.0),
+        critical: ui.Color.from_rgb(0xFF5555u32, 1.0),
+    }
+}
+
+/// Palette actually drawn: high contrast when Windows reports a contrast theme or the user enabled it.
+pub fn app_palette(s: AppState) -> Palette {
+    if s.high_contrast || s.system_high_contrast {
+        Palette.high_contrast()
+    } else {
+        Palette.bloodsite()
+    }
+}
+
+/// True when the window is narrow enough to switch to the compact sidebar and stacked headers.
+pub fn is_narrow_layout(s: AppState) -> bool {
+    s.window_w < NARROW_BREAKPOINT_W
+}
+
+pub struct TopProcess {
+    pub pid: u32
+    pub name: str
+    pub memory_percent: f64
+    pub working_set_bytes: u64
+}
+
+pub struct PendingTermination {
+    pub pids: Vec<u32>
+    pub label: str
+}
+
+pub struct AppState {
+    pub page: Page
+    pub nav_epoch: u64
+    pub window_w: f32
+    pub window_h: f32
+    /// WindowSpec size declared on launch; kept constant so state updates never re-drive window geometry.
+    pub spec_w: f32
+    pub spec_h: f32
+    pub cpu: inspector.detect.CpuInfo
+    pub machine: inspector.detect.MachineInfo
+    pub current_pid: u32
+    pub snapshot: Option<inspector.monitor.SystemSnapshot>
+    pub report: Option<inspector.diagnostics.DiagnosticReport>
+    pub report_text: str
+    pub report_status: Option<str>
+    pub settings_status: Option<str>
+    pub diagnostics_status: Option<str>
+    pub alert_engine: inspector.alerts.AlertEngine
+    pub alerts_enabled: bool
+    pub alerts_banner_dismissed: bool
+    pub alerts_snoozed_until_ms: u64
+    pub alert_prefs: inspector.settings.AlertPreferences
+    pub logging_active: bool
+    pub log_path: Option<str>
+    pub log_rows: u64
+    pub log_status: Option<str>
+    pub tray_active: bool
+    pub close_to_tray: bool
+    pub startup_enabled: bool
+    pub start_minimized: bool
+    pub threshold_profile: inspector.diagnostics.ThresholdProfile
+    pub sample_interval: inspector.settings.SampleInterval
+    pub ignore_processes: str
+    pub protected_processes: str
+    pub report_dir: str
+    pub cpu_history: Vec<f32>
+    pub memory_history: Vec<f32>
+    pub gpu_history: Vec<f32>
+    pub cpu_temp_history: Vec<f32>
+    pub gpu_temp_history: Vec<f32>
+    pub network_down_history: Vec<f32>
+    pub network_up_history: Vec<f32>
+    pub battery_history: Vec<f32>
+    pub battery_discharge_history: Vec<f32>
+    pub top_memory: Vec<TopProcess>
+    pub process_query: str
+    pub process_sort: ProcessSort
+    pub process_rows: Vec<inspector.detect.ProcessInfo>
+    pub process_depths: Vec<u32>
+    pub process_total: u64
+    pub process_page: u64
+    pub process_tree: bool
+    pub selected_pids: Vec<u32>
+    pub selected_process_pid: Option<u32>
+    pub pending_termination: Option<PendingTermination>
+    pub termination_status: Option<str>
+    pub mini_mode: bool
+    pub high_contrast: bool
+    pub system_high_contrast: bool
+}
+
+pub fn AppState.new(move cpu: inspector.detect.CpuInfo, current_pid: u32, move machine: inspector.detect.MachineInfo) -> AppState {
+    AppState {
+        page: .Dashboard,
+        nav_epoch: 0u64,
+        window_w: WINDOW_DESIGN_W,
+        window_h: WINDOW_DESIGN_H,
+        spec_w: WINDOW_DESIGN_W,
+        spec_h: WINDOW_DESIGN_H,
+        cpu: cpu,
+        machine: machine,
+        current_pid,
+        snapshot: Option.None,
+        report: Option.None,
+        report_text: "",
+        report_status: Option.None,
+        settings_status: Option.None,
+        diagnostics_status: Option.None,
+        alert_engine: inspector.alerts.AlertEngine.new(),
+        alerts_enabled: true,
+        alerts_banner_dismissed: false,
+        alerts_snoozed_until_ms: 0u64,
+        alert_prefs: inspector.settings.AlertPreferences {},
+        logging_active: false,
+        log_path: Option.None,
+        log_rows: 0u64,
+        log_status: Option.None,
+        tray_active: false,
+        close_to_tray: true,
+        startup_enabled: false,
+        start_minimized: false,
+        threshold_profile: .Balanced,
+        sample_interval: .OneSecond,
+        ignore_processes: "",
+        protected_processes: "",
+        report_dir: "",
+        cpu_history: Vec.with_capacity<f32>(HISTORY_LEN),
+        memory_history: Vec.with_capacity<f32>(HISTORY_LEN),
+        gpu_history: Vec.with_capacity<f32>(HISTORY_LEN),
+        cpu_temp_history: Vec.with_capacity<f32>(HISTORY_LEN),
+        gpu_temp_history: Vec.with_capacity<f32>(HISTORY_LEN),
+        network_down_history: Vec.with_capacity<f32>(HISTORY_LEN),
+        network_up_history: Vec.with_capacity<f32>(HISTORY_LEN),
+        battery_history: Vec.with_capacity<f32>(HISTORY_LEN),
+        battery_discharge_history: Vec.with_capacity<f32>(HISTORY_LEN),
+        top_memory: Vec.with_capacity<TopProcess>(5u64),
+        process_query: "",
+        process_sort: .Cpu,
+        process_rows: Vec.with_capacity<inspector.detect.ProcessInfo>(64u64),
+        process_depths: Vec.with_capacity<u32>(0u64),
+        process_total: 0u64,
+        process_page: 0u64,
+        process_tree: false,
+        selected_pids: Vec.with_capacity<u32>(8u64),
+        selected_process_pid: Option.None,
+        pending_termination: Option.None,
+        termination_status: Option.None,
+        mini_mode: false,
+        high_contrast: false,
+        system_high_contrast: false,
+    }
+}
+
+pub fn fmt_one_decimal(value: f64) -> str {
+    let tenths = ((value * 10.0) + 0.5).to_u64()
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction}"
+}
+
+pub fn fmt_percent(value: f64) -> str {
+    let number = fmt_one_decimal(value)
+    "${number}%"
+}
+
+pub fn fmt_gib(bytes: u64) -> str {
+    let tenths = (bytes * 10u64) / 1073741824u64
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction} GiB"
+}
+
+pub fn fmt_mib(bytes: u64) -> str {
+    let tenths = (bytes * 10u64) / 1048576u64
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction} MiB"
+}
+
+pub fn fmt_mhz(value: u32) -> str {
+    "${value} MHz"
+}
+
+pub fn fmt_rate_mibs(bytes_per_second: f64) -> str {
+    let value = fmt_one_decimal(bytes_per_second / 1048576.0)
+    "${value} MiB/s"
+}
+
+
+
+
+
+pub fn fmt_rate(bytes_per_second: f64) -> str {
+    if bytes_per_second < 1024.0 {
+        let value = fmt_one_decimal(bytes_per_second)
+        "${value} B/s"
+    } else if bytes_per_second < 1048576.0 {
+        let value = fmt_one_decimal(bytes_per_second / 1024.0)
+        "${value} KiB/s"
+    } else if bytes_per_second < 1073741824.0 {
+        let value = fmt_one_decimal(bytes_per_second / 1048576.0)
+        "${value} MiB/s"
+    } else {
+        let value = fmt_one_decimal(bytes_per_second / 1073741824.0)
+        "${value} GiB/s"
+    }
+}
+
+pub fn fmt_bytes(bytes: u64) -> str {
+    if bytes < 1024u64 {
+        return "${bytes} B"
+    }
+    if bytes < 1048576u64 {
+        let tenths = (bytes * 10u64) / 1024u64
+        let whole = tenths / 10u64
+        let fraction = tenths % 10u64
+        return "${whole}.${fraction} KiB"
+    }
+    if bytes < 1073741824u64 {
+        let tenths = (bytes * 10u64) / 1048576u64
+        let whole = tenths / 10u64
+        let fraction = tenths % 10u64
+        return "${whole}.${fraction} MiB"
+    }
+    if bytes < 1099511627776u64 {
+        let tenths = (bytes * 10u64) / 1073741824u64
+        let whole = tenths / 10u64
+        let fraction = tenths % 10u64
+        return "${whole}.${fraction} GiB"
+    }
+    let tenths = (bytes * 10u64) / 1099511627776u64
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction} TiB"
+}
+
+pub fn fmt_link_speed(bits_per_second: u64) -> str {
+    if bits_per_second == 0u64 {
+        return "Unknown"
+    }
+    if bits_per_second >= 1000000000u64 {
+        let value = fmt_one_decimal(bits_per_second.to_f64() / 1000000000.0)
+        "${value} Gbps"
+    } else if bits_per_second >= 1000000u64 {
+        let value = fmt_one_decimal(bits_per_second.to_f64() / 1000000.0)
+        "${value} Mbps"
+    } else if bits_per_second >= 1000u64 {
+        let value = fmt_one_decimal(bits_per_second.to_f64() / 1000.0)
+        "${value} Kbps"
+    } else {
+        "${bits_per_second} bps"
+    }
+}
+
+pub fn fmt_uptime_ms(ms: u64) -> str {
+    let total_seconds = ms / 1000u64
+    let days = total_seconds / 86400u64
+    let hours = (total_seconds % 86400u64) / 3600u64
+    let minutes = (total_seconds % 3600u64) / 60u64
+    if days > 0u64 {
+        "${days}d ${hours}h ${minutes}m"
+    } else if hours > 0u64 {
+        "${hours}h ${minutes}m"
+    } else {
+        "${minutes}m"
+    }
+}
+
+pub fn fmt_mwh(milliwatt_hours: u64) -> str {
+    if milliwatt_hours >= 1000u64 {
+        let value = fmt_one_decimal(milliwatt_hours.to_f64() / 1000.0)
+        "${value} Wh"
+    } else {
+        "${milliwatt_hours} mWh"
+    }
+}
+
+pub fn fmt_seconds(seconds: u64) -> str {
+    let hours = seconds / 3600u64
+    let minutes = (seconds % 3600u64) / 60u64
+    if hours > 0u64 {
+        "${hours}h ${minutes}m"
+    } else {
+        "${minutes}m"
+    }
+}
+
+priv fn ascii_lower_byte(byte: u8) -> u8 {
+    if byte >= 65u8 && byte <= 90u8 {
+        byte + 32u8
+    } else {
+        byte
+    }
+}
+
+/// ASCII case-insensitive substring test.
+pub fn ascii_contains_ci(haystack: str, needle: str) -> bool {
+    if needle.is_empty() {
+        return true
+    }
+    if needle.len() > haystack.len() {
+        return false
+    }
+    let last_start = haystack.len() - needle.len()
+    for start in 0..(last_start + 1u64) {
+        let matched = for i in 0..needle.len() {
+            if ascii_lower_byte(haystack.byte(start + i)) != ascii_lower_byte(needle.byte(i)) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched {
+            return true
+        }
+    }
+    false
+}
+
+/// True for software/virtual/tunnel adapters that should not be the dashboard headline adapter.
+pub fn is_virtual_adapter_name(name: str) -> bool {
+    ascii_contains_ci(name, "virtual")
+        || ascii_contains_ci(name, "hyper-v")
+        || ascii_contains_ci(name, "vethernet")
+        || ascii_contains_ci(name, "vmware")
+        || ascii_contains_ci(name, "loopback")
+        || ascii_contains_ci(name, "wi-fi direct")
+        || ascii_contains_ci(name, "bluetooth")
+        || ascii_contains_ci(name, "wan miniport")
+        || ascii_contains_ci(name, "kernel debug")
+        || ascii_contains_ci(name, "teredo")
+        || ascii_contains_ci(name, "isatap")
+        || ascii_contains_ci(name, "tunnel")
+        || ascii_contains_ci(name, "tap-windows")
+        || ascii_contains_ci(name, "openvpn")
+        || ascii_contains_ci(name, "wireguard")
+        || ascii_contains_ci(name, "npcap")
+        || ascii_contains_ci(name, "pseudo")
+}
+
+/// Chooses the adapter shown on the dashboard: prefers active, physical adapters with traffic.
+pub fn primary_network_index(network: [inspector.monitor.NetworkReading]) -> Option<u64> {
+    let best: Option<u64> = Option.None
+    let best_score: i64 = -1000i64
+    for i in 0..network.len() {
+        let adapter = network[i]
+        if adapter.is_up {
+            let score: i64 = 0i64
+            if is_virtual_adapter_name(adapter.name) {
+                score -= 100i64
+            } else {
+                score += 100i64
+            }
+            match adapter.kind {
+                .Ethernet => score += 10i64,
+                .Wifi => score += 10i64,
+                .Ppp => score += 2i64,
+                _ => {},
+            }
+            match adapter.ipv4 {
+                .Some(ip) => if ip.starts_with("169.254.") {
+                    score -= 20i64
+                } else {
+                    score += 20i64
+                },
+                .None => {},
+            }
+            match adapter.download_bps {
+                .Some(rate) => if rate > 0.0 {
+                    score += 50i64
+                },
+                .None => {},
+            }
+            if adapter.receive_bytes > 1048576u64 || adapter.transmit_bytes > 1048576u64 {
+                score += 5i64
+            }
+            if adapter.link_speed_bps > 0u64 {
+                score += 1i64
+            }
+            if score > best_score {
+                best_score = score
+                best = Option.Some(i)
+            }
+        }
+    }
+    best
+}
+
+pub fn history_span_seconds(interval: inspector.settings.SampleInterval) -> u64 {
+    (HISTORY_LEN * interval.millis()) / 1000u64
+}
+
+/// Health score derived from diagnostic findings: 100 is clean, lower when issues exist.
+pub fn health_score(report: Option<inspector.diagnostics.DiagnosticReport>) -> u8 {
+    let score: i64 = 100i64
+    match report {
+        .Some(rep) => {
+            for finding in rep.findings {
+                score -= match finding.severity {
+                    .Low => 5i64,
+                    .Medium => 12i64,
+                    .High => 22i64,
+                    .Critical => 35i64,
+                }
+            }
+        },
+        .None => {},
+    }
+    if score < 10i64 {
+        10u8
+    } else {
+        score.to_u8()
+    }
+}
+
+/// Uppercase stamp text for the health status badge.
+pub fn health_label(score: u8) -> str {
+    if score >= 80u8 {
+        "NORMAL"
+    } else if score >= 55u8 {
+        "FAIR"
+    } else if score >= 30u8 {
+        "AT RISK"
+    } else {
+        "CRITICAL"
+    }
+}
+
+priv fn find_ascii_ci(haystack: str, needle: str) -> Option<u64> {
+    if needle.len() > haystack.len() {
+        return Option.None
+    }
+    for start in 0..(haystack.len() - needle.len() + 1u64) {
+        let matched = for j in 0..needle.len() {
+            if ascii_lower_byte(haystack.byte(start + j)) != ascii_lower_byte(needle.byte(j)) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched {
+            return Option.Some(start)
+        }
+    }
+    Option.None
+}
+
+/// Fits the window inside the available work area (logical points) while respecting minimums.
+/// On small or heavily scaled displays (for example 1024x768 at 125%) the window shrinks below
+/// the design size down to the supported minimums instead of overflowing the work area.
+pub fn fit_window_size(avail_w: u32, avail_h: u32) -> (f32, f32) {
+    let width_raw = avail_w.to_i64() - 32i64
+    let height_raw = avail_h.to_i64() - 46i64
+    let min_w = WINDOW_MIN_W.to_i64()
+    let min_h = WINDOW_MIN_H.to_i64()
+    let width: f32 = if width_raw < min_w {
+        min_w.to_f32()
+    } else if width_raw > 980i64 {
+        980.0f32
+    } else {
+        width_raw.to_f32()
+    }
+    let height: f32 = if height_raw < min_h {
+        min_h.to_f32()
+    } else if height_raw > 620i64 {
+        620.0f32
+    } else {
+        height_raw.to_f32()
+    }
+    (width, height)
+}
+
+/// Human-friendly age for alert history entries ("just now", "12s ago", "4m ago").
+pub fn fmt_age(now_ms: u64, then_ms: u64) -> str {
+    if now_ms <= then_ms {
+        return "just now"
+    }
+    let seconds = (now_ms - then_ms) / 1000u64
+    if seconds < 60u64 {
+        return "${seconds}s ago"
+    }
+    let minutes = seconds / 60u64
+    if minutes < 60u64 {
+        return "${minutes}m ago"
+    }
+    let hours = minutes / 60u64
+    if hours < 24u64 {
+        return "${hours}h ago"
+    }
+    let days = hours / 24u64
+    "${days}d ago"
+}
+
+priv fn clamp_label(text: str, max: u64) -> str {
+    let trimmed = text.trim()
+    if trimmed.len() <= max {
+        return trimmed.clone()
+    }
+    let cut = trimmed[0..max]
+    "${cut}..."
+}
+
+/// Compact GPU label for the dashboard card, e.g. "GTX 1050" or "Vega 8".
+pub fn short_gpu_name(name: str) -> str {
+    let markers: [str; 5] = ["RTX ", "GTX ", "RX ", "Vega ", "Arc "]
+    for marker in markers {
+        match find_ascii_ci(name, marker) {
+            .Some(at) => {
+                let tail = name[at..name.len].trim()
+                let cleaned = if tail.ends_with(" Graphics") {
+                    tail[0..tail.len - 9u64].trim()
+                } else {
+                    tail
+                }
+                return clamp_label(cleaned, 14u64)
+            },
+            .None => {},
+        }
+    }
+    clamp_label(name, 16u64)
+}
+
+
+
+
+
+/// Seconds remaining on an alert snooze window (0 when not snoozed).
+pub fn remaining_snooze_seconds(now_ms: u64, until_ms: u64) -> u64 {
+    if until_ms > now_ms {
+        (until_ms - now_ms + 999u64) / 1000u64
+    } else {
+        0u64
+    }
+}
+
+/// Remaining alert snooze time for the current snapshot clock.
+pub fn alerts_snoozed_seconds(s: AppState) -> u64 {
+    match s.snapshot {
+        .Some(snapshot) => remaining_snooze_seconds(snapshot.timestamp_ms, s.alerts_snoozed_until_ms),
+        .None => 0u64,
+    }
+}
+
+
+
+

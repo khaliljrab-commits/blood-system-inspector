@@ -1,0 +1,315 @@
+/// Plain-text diagnostic report rendering and export.
+namespace inspector.reports
+
+priv fn report_percent(value: f64) -> str {
+    let tenths = ((value * 10.0) + 0.5).to_u64()
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction}%"
+}
+
+priv fn report_gib(bytes: u64) -> str {
+    let tenths = (bytes * 10u64) / 1073741824u64
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction} GiB"
+}
+
+pub fn render(
+    report: inspector.diagnostics.DiagnosticReport,
+    cpu: inspector.detect.CpuInfo,
+    machine: inspector.detect.MachineInfo,
+    snapshot: inspector.monitor.SystemSnapshot,
+) -> str {
+    let out = std.text.with_capacity(2048u64)
+    out.push("Blood System Inspector - System Report\n")
+    out.push("======================================\n\n")
+    out.push("Generated at Unix time: ")
+    out.push(std.text.show(report.generated_at_unix))
+    out.push("\n")
+
+    out.push("CPU: ")
+    match cpu.model {
+        .Some(model) => out.push(model),
+        .None => out.push("Unavailable"),
+    }
+    out.push("\nArchitecture: ")
+    out.push(cpu.architecture.label())
+    out.push("\nLogical processors: ")
+    out.push(std.text.show(cpu.logical_processors))
+    out.push("\nCPU temperature: ")
+    match snapshot.cpu.temperature_c {
+        .Some(celsius) => {
+            let tenths = ((celsius * 10.0) + 0.5).to_u64()
+            let whole = tenths / 10u64
+            let fraction = tenths % 10u64
+            out.push("${whole}.${fraction} C (ACPI thermal zone)")
+        },
+        .None => out.push("Unavailable"),
+    }
+
+    let system = std.text.with_capacity(128u64)
+    match machine.manufacturer {
+        .Some(maker) => match machine.model {
+            .Some(model) => {
+                if model.starts_with(maker) {
+                    system.push(model)
+                } else {
+                    system.push(maker)
+                    system.push(" ")
+                    system.push(model)
+                }
+            },
+            .None => system.push(maker),
+        },
+        .None => match machine.model {
+            .Some(model) => system.push(model),
+            .None => {},
+        },
+    }
+    out.push("\nSystem: ")
+    if system.is_empty() {
+        out.push("Unavailable")
+    } else {
+        out.push(system)
+    }
+
+    let windows = std.text.with_capacity(128u64)
+    if machine.windows_product is .Some(value) {
+        windows.push(value)
+    }
+    if machine.windows_version is .Some(value) {
+        if !windows.is_empty() {
+            windows.push(" ")
+        }
+        windows.push(value)
+    }
+    if machine.windows_build is .Some(value) {
+        if !windows.is_empty() {
+            windows.push(" build ")
+        }
+        windows.push(value)
+    }
+    if machine.windows_ubr is .Some(value) {
+        if !windows.is_empty() {
+            windows.push(".")
+        }
+        windows.push(std.text.show(value))
+    }
+    out.push("\nWindows: ")
+    if windows.is_empty() {
+        out.push("Unavailable")
+    } else {
+        out.push(windows)
+    }
+
+    let firmware = std.text.with_capacity(160u64)
+    if machine.bios_vendor is .Some(value) {
+        firmware.push(value)
+    }
+    if machine.bios_version is .Some(value) {
+        if !firmware.is_empty() {
+            firmware.push(" ")
+        }
+        firmware.push(value)
+    }
+    if machine.bios_date is .Some(value) {
+        if !firmware.is_empty() {
+            firmware.push(" (")
+            firmware.push(value)
+            firmware.push(")")
+        }
+    }
+    out.push("\nBIOS: ")
+    if firmware.is_empty() {
+        out.push("Unavailable")
+    } else {
+        out.push(firmware)
+    }
+
+    let board = std.text.with_capacity(128u64)
+    if machine.board_vendor is .Some(value) {
+        board.push(value)
+    }
+    if machine.board_product is .Some(value) {
+        if !board.is_empty() {
+            board.push(" ")
+        }
+        board.push(value)
+    }
+    out.push("\nBoard: ")
+    if board.is_empty() {
+        out.push("Unavailable")
+    } else {
+        out.push(board)
+    }
+
+    out.push("\nPower: ")
+    match snapshot.power {
+        .Some(power) => {
+            if power.battery_present {
+                out.push("battery present")
+                if power.battery_percent is .Some(percent) {
+                    out.push(", ")
+                    out.push(std.text.show(percent))
+                    out.push("%")
+                }
+                if power.health_percent is .Some(health) {
+                    out.push(", health ")
+                    out.push(report_percent(health))
+                }
+            } else {
+                out.push("no battery detected")
+            }
+            if power.ac_online is .Some(online) {
+                if online {
+                    out.push(", AC online")
+                } else {
+                    out.push(", on battery")
+                }
+            }
+        },
+        .None => out.push("Unavailable"),
+    }
+
+    let network_up: u64 = 0u64
+    for adapter in snapshot.network {
+        if adapter.is_up {
+            network_up += 1u64
+        }
+    }
+    out.push("\nNetwork adapters: ")
+    out.push(std.text.show(snapshot.network.len()))
+    out.push(" total, ")
+    out.push(std.text.show(network_up))
+    out.push(" up")
+    for adapter in snapshot.network {
+        if adapter.is_up {
+            out.push("\n  - ")
+            out.push(adapter.name)
+            if adapter.ipv4 is .Some(ip) {
+                out.push(" [")
+                out.push(ip)
+                out.push("]")
+            }
+        }
+    }
+
+    out.push("\nMemory: ")
+    match snapshot.memory {
+        .Some(memory) => {
+            out.push(report_percent(memory.usage_percent))
+            out.push(" used (")
+            out.push(report_gib(memory.used_bytes))
+            out.push(" of ")
+            out.push(report_gib(memory.total_bytes))
+            out.push(")")
+        },
+        .None => out.push("Unavailable"),
+    }
+    out.push("\nGPUs: ")
+    out.push(std.text.show(snapshot.gpus.len()))
+    for gpu in snapshot.gpus {
+        out.push("\n  - ")
+        out.push(gpu.name)
+        out.push(" (")
+        out.push(gpu.vendor.label())
+        out.push(")")
+    }
+    out.push("\nDrives: ")
+    out.push(std.text.show(snapshot.drives.len()))
+    for drive in snapshot.drives {
+        out.push("\n  - ")
+        out.push(drive.root)
+        out.push(": ")
+        out.push(drive.space_status.label())
+        match drive.usage_percent {
+            .Some(usage) => {
+                out.push(" (")
+                out.push(report_percent(usage))
+                out.push(" used)")
+            },
+            .None => {},
+        }
+    }
+
+    out.push("\n\nDiagnostics\n-----------\n")
+    out.push("Overall severity: ")
+    match report.highest_severity() {
+        .Some(severity) => out.push(severity.label()),
+        .None => out.push("No issues detected"),
+    }
+    out.push("\n")
+    if report.findings.len() == 0u64 {
+        out.push("\nNo issues detected by the current diagnostic rules.\n")
+    } else {
+        for i in 0..report.findings.len() {
+            let finding = report.findings[i]
+            out.push("\n")
+            out.push(std.text.show(i + 1u64))
+            out.push(". [")
+            out.push(finding.severity.label())
+            out.push("] ")
+            out.push(finding.title)
+            out.push(" (")
+            out.push(finding.category.label())
+            out.push(")\n")
+            out.push("   Problem: ")
+            out.push(finding.explanation)
+            out.push("\n")
+            out.push("   Recommendation: ")
+            out.push(finding.recommendation)
+            out.push("\n")
+        }
+    }
+    out
+}
+
+/// Builds the report path for a folder; an empty folder falls back to the user profile folder.
+pub fn report_file_path(folder: str, user_profile: Option<str>) -> str {
+    let out = std.text.with_capacity(200u64)
+    let base = folder.trim()
+    if !base.is_empty() {
+        out.push(base)
+        if !base.ends_with("\\") && !base.ends_with("/") {
+            out.push("\\")
+        }
+        out.push("BloodSystemInspector-report.txt")
+        return out
+    }
+    match user_profile {
+        .Some(profile) => {
+            let trimmed = profile.trim()
+            if trimmed.is_empty() {
+                out.push("BloodSystemInspector-report.txt")
+            } else {
+                out.push(trimmed)
+                if !trimmed.ends_with("\\") && !trimmed.ends_with("/") {
+                    out.push("\\")
+                }
+                out.push("BloodSystemInspector-report.txt")
+            }
+        },
+        .None => out.push("BloodSystemInspector-report.txt"),
+    }
+    out
+}
+
+/// Writes the report into the configured folder (created if missing).
+pub fn save_report_to(text: str, folder: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let profile = std.sys.Env.var("USERPROFILE")
+    let path = report_file_path(folder, profile)
+    let base = folder.trim()
+    if !base.is_empty() {
+        std.sys.Fs.make_dir_all(base)?
+    }
+    std.sys.write_text(path, text)?
+    path
+}
+
+/// Writes the report into the user profile folder and returns the written path.
+pub fn save_report(text: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    save_report_to(text, "")?
+}
+
+

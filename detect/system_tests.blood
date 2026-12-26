@@ -1,0 +1,17 @@
+namespace inspector.detect
+
+test "real machine info" {
+    provide { inspector.platform.WinSys } {
+        let info = machine_info()
+        match info.windows_product {
+            .Some(text) => assert !text.is_empty(),
+            .None => assert false,
+        }
+        if info.manufacturer is .Some(text) {
+            assert !text.is_empty()
+        }
+        if info.bios_vendor is .Some(text) {
+            assert !text.is_empty()
+        }
+    }
+}

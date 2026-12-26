@@ -1,0 +1,74 @@
+/// Snapshot data model shared by the monitoring engine and UI.
+namespace inspector.monitor
+
+@derive(Copy)
+pub struct CpuReading {
+    pub usage_percent: Option<f64>
+    pub current_mhz: Option<u32>
+    pub max_mhz: Option<u32>
+    pub temperature_c: Option<f64>
+}
+
+pub struct GpuReading {
+    pub index: i32
+    pub name: str
+    pub vendor: inspector.detect.GpuVendor
+    pub vendor_id: u32
+    pub device_id: u32
+    pub dedicated_video_memory_bytes: u64
+    pub shared_system_memory_bytes: u64
+    pub driver_version: Option<str>
+    pub driver_date: Option<str>
+    pub utilization_percent: Option<f64>
+    pub memory_used_bytes: Option<u64>
+    pub available_memory_bytes: Option<u64>
+    pub temperature_c: Option<f64>
+    pub fan_percent: Option<u32>
+}
+
+pub struct DriveReading {
+    pub index: i32
+    pub root: str
+    pub label: Option<str>
+    pub filesystem: Option<str>
+    pub kind: inspector.detect.DriveKind
+    pub total_bytes: Option<u64>
+    pub available_bytes: Option<u64>
+    pub used_bytes: Option<u64>
+    pub usage_percent: Option<f64>
+    pub space_status: inspector.detect.SpaceStatus
+    pub physical_disk: Option<u32>
+    pub physical_model: Option<str>
+    pub bus_type: inspector.detect.BusType
+    pub read_bytes_per_sec: Option<f64>
+    pub write_bytes_per_sec: Option<f64>
+    pub health: Option<inspector.detect.DriveHealth>
+}
+
+pub struct NetworkReading {
+    pub name: str
+    pub mac: Option<str>
+    pub ipv4: Option<str>
+    pub kind: inspector.detect.NetworkKind
+    pub is_up: bool
+    pub link_speed_bps: u64
+    pub receive_bytes: u64
+    pub transmit_bytes: u64
+    pub download_bps: Option<f64>
+    pub upload_bps: Option<f64>
+}
+
+pub struct SystemSnapshot {
+    pub timestamp_ms: u64
+    pub elapsed_ms: u64
+    pub cpu: CpuReading
+    pub per_core_cpu: Vec<f32>
+    pub memory: Option<inspector.detect.MemoryInfo>
+    pub power: Option<inspector.detect.PowerInfo>
+    pub network: Vec<NetworkReading>
+    pub gpus: Vec<GpuReading>
+    pub drives: Vec<DriveReading>
+    pub processes: Vec<inspector.detect.ProcessInfo>
+}
+
+

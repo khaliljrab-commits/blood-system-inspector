@@ -1,0 +1,299 @@
+namespace inspector.diagnostics
+
+priv fn empty_snapshot() -> inspector.monitor.SystemSnapshot {
+    inspector.monitor.SystemSnapshot {
+        timestamp_ms: 0u64,
+        elapsed_ms: 0u64,
+        cpu: inspector.monitor.CpuReading {
+            usage_percent: Option.None,
+            current_mhz: Option.None,
+            max_mhz: Option.None,
+            temperature_c: Option.None,
+        },
+        per_core_cpu: Vec.with_capacity<f32>(0u64),
+        memory: Option.None,
+        power: Option.None,
+        network: Vec.with_capacity<inspector.monitor.NetworkReading>(0u64),
+        gpus: Vec.with_capacity<inspector.monitor.GpuReading>(0u64),
+        drives: Vec.with_capacity<inspector.monitor.DriveReading>(0u64),
+        processes: Vec.with_capacity<inspector.detect.ProcessInfo>(0u64),
+    }
+}
+
+priv fn memory_info(percent: f64) -> inspector.detect.MemoryInfo {
+    inspector.detect.MemoryInfo {
+        total_bytes: 16000000000u64,
+        available_bytes: 4000000000u64,
+        used_bytes: 12000000000u64,
+        usage_percent: percent,
+    }
+}
+
+priv fn gpu_reading(move name: str, temp: Option<f64>, move driver_date: Option<str>, move driver_version: Option<str>) -> inspector.monitor.GpuReading {
+    inspector.monitor.GpuReading {
+        index: 0i32,
+        name,
+        vendor: .Nvidia,
+        vendor_id: 0x10DEu32,
+        device_id: 0x1C91u32,
+        dedicated_video_memory_bytes: 3000000000u64,
+        shared_system_memory_bytes: 1000000000u64,
+        driver_version,
+        driver_date,
+        utilization_percent: Option.None,
+        memory_used_bytes: Option.None,
+        available_memory_bytes: Option.None,
+        temperature_c: temp,
+        fan_percent: Option.None,
+    }
+}
+
+priv fn drive_reading(move root: str, status: inspector.detect.SpaceStatus, health: Option<inspector.detect.DriveHealth>) -> inspector.monitor.DriveReading {
+    inspector.monitor.DriveReading {
+        index: 0i32,
+        root,
+        label: Option.None,
+        filesystem: Option.None,
+        kind: .Fixed,
+        total_bytes: Option.Some(1000000000u64),
+        available_bytes: Option.Some(50000000u64),
+        used_bytes: Option.Some(950000000u64),
+        usage_percent: Option.Some(95.0),
+        space_status: status,
+        physical_disk: Option.Some(0u32),
+        physical_model: Option.None,
+        bus_type: .Nvme,
+        read_bytes_per_sec: Option.None,
+        write_bytes_per_sec: Option.None,
+        health,
+    }
+}
+
+priv fn process_info(pid: u32, move name: str, move path: str, cpu: Option<f64>, memory: Option<f64>) -> inspector.detect.ProcessInfo {
+    inspector.detect.ProcessInfo {
+        pid,
+        parent_pid: 0u32,
+        thread_count: 1u32,
+        name,
+        path: Option.Some(path),
+        working_set_bytes: Option.Some(1000000u64),
+        private_bytes: Option.Some(1000000u64),
+        memory_percent: memory,
+        cpu_time_ticks: Option.Some(0u64),
+        cpu_percent: cpu,
+    }
+}
+
+priv fn status_for(report: DiagnosticReport, category: DiagnosticCategory) -> Option<Severity> {
+    for finding in report.findings {
+        if finding.category == category {
+            return Option.Some(finding.severity)
+        }
+    }
+    Option.None
+}
+
+test "driver date parsing" {
+    assert parse_driver_date("1-1-1970") == Option.Some(0i64)
+    assert parse_driver_date("6-5-2020") == Option.Some(days_from_civil(2020i64, 6i64, 5i64))
+    assert parse_driver_date("11-4-2025") == Option.Some(days_from_civil(2025i64, 11i64, 4i64))
+    assert parse_driver_date("").is_none()
+    assert parse_driver_date("2025-11-04").is_none()
+    assert parse_driver_date("13-1-2025").is_none()
+    assert parse_driver_date("1-32-2025").is_none()
+    assert parse_driver_date("x-1-2025").is_none()
+}
+
+test "high cpu and memory thresholds" {
+    let snap = empty_snapshot()
+    snap.cpu.usage_percent = Option.Some(92.0)
+    snap.memory = Option.Some(memory_info(98.0))
+    let report = diagnose(snap, 1766534400i64, DiagnosticThresholds {})
+    assert status_for(report, .HighCpu) == Option.Some(.High)
+    assert status_for(report, .HighMemory) == Option.Some(.Critical)
+    assert report.highest_severity() == Option.Some(.Critical)
+
+    let snap2 = empty_snapshot()
+    snap2.cpu.usage_percent = Option.Some(50.0)
+    snap2.memory = Option.Some(memory_info(50.0))
+    let report2 = diagnose(snap2, 1766534400i64, DiagnosticThresholds {})
+    assert report2.findings.len() == 0u64
+    assert report2.highest_severity().is_none()
+}
+
+test "overheating rules for gpu and drive" {
+    let snap = empty_snapshot()
+    snap.gpus.push(gpu_reading("Test GPU", Option.Some(90.0), Option.None, Option.None))
+    let health = inspector.detect.DriveHealth {
+        status: .Healthy,
+        source: .NvmeSmart,
+        temperature_c: Option.Some(86.0),
+        wear_percent: Option.None,
+        available_spare_percent: Option.None,
+        power_on_hours: Option.None,
+        media_errors: Option.None,
+    }
+    snap.drives.push(drive_reading("C:\\", .Ok, Option.Some(health)))
+    let report = diagnose(snap, 1766534400i64, DiagnosticThresholds {})
+    assert status_for(report, .Overheating) == Option.Some(.Critical)
+}
+
+test "low disk space rules" {
+    let snap = empty_snapshot()
+    snap.drives.push(drive_reading("C:\\", .Low, Option.None))
+    let report = diagnose(snap, 1766534400i64, DiagnosticThresholds {})
+    assert status_for(report, .LowDiskSpace) == Option.Some(.Medium)
+
+    let snap2 = empty_snapshot()
+    snap2.drives.push(drive_reading("C:\\", .Critical, Option.None))
+    let report2 = diagnose(snap2, 1766534400i64, DiagnosticThresholds {})
+    assert status_for(report2, .LowDiskSpace) == Option.Some(.Critical)
+}
+
+test "outdated driver rule" {
+    let now = 1798070400i64 // 2026-12-24 UTC
+    let snap = empty_snapshot()
+    snap.gpus.push(gpu_reading("Old GPU", Option.None, Option.Some("6-5-2020"), Option.Some("26.20.14054.1001")))
+    let report = diagnose(snap, now, DiagnosticThresholds {})
+    assert status_for(report, .OutdatedDriver) == Option.Some(.Medium)
+
+    let snap2 = empty_snapshot()
+    snap2.gpus.push(gpu_reading("Recent GPU", Option.None, Option.Some("11-4-2025"), Option.Some("32.0.15.8183")))
+    let report2 = diagnose(snap2, now, DiagnosticThresholds {})
+    assert status_for(report2, .OutdatedDriver).is_none()
+
+    let snap3 = empty_snapshot()
+    snap3.gpus.push(gpu_reading("Unknown GPU", Option.None, Option.Some("not-a-date"), Option.Some("1.0")))
+    let report3 = diagnose(snap3, now, DiagnosticThresholds {})
+    assert status_for(report3, .OutdatedDriver).is_none()
+}
+
+test "unusual process heuristics" {
+    let snap = empty_snapshot()
+    snap.processes.push(process_info(100u32, "tmp.exe", "C:\\Users\\x\\AppData\\Local\\Temp\\tmp.exe", Option.Some(0.5), Option.Some(0.1)))
+    snap.processes.push(process_info(101u32, "busy.exe", "C:\\Users\\x\\AppData\\Roaming\\busy.exe", Option.Some(20.0), Option.Some(1.0)))
+    snap.processes.push(process_info(102u32, "quiet.exe", "C:\\Users\\x\\AppData\\Roaming\\quiet.exe", Option.Some(0.1), Option.Some(0.1)))
+    snap.processes.push(process_info(103u32, "svchost.exe", "C:\\Windows\\System32\\svchost.exe", Option.Some(30.0), Option.Some(10.0)))
+    let report = diagnose(snap, 1766534400i64, DiagnosticThresholds {})
+    assert report.findings.len() == 2u64
+    let temp_low = false
+    let busy_medium = false
+    for finding in report.findings {
+        if finding.category == .UnusualProcess {
+            assert finding.process_name.is_some()
+            if finding.severity == .Low {
+                temp_low = true
+            }
+            if finding.severity == .Medium {
+                busy_medium = true
+            }
+        }
+    }
+    assert temp_low
+    assert busy_medium
+}
+
+test "ignored processes are skipped in unusual process rule" {
+    let snap = empty_snapshot()
+    snap.processes.push(process_info(101u32, "busy.exe", "C:\\Users\\x\\AppData\\Roaming\\busy.exe", Option.Some(20.0), Option.Some(1.0)))
+    let without_ignore = diagnose_with_ignores(snap, 1766534400i64, DiagnosticThresholds {}, "")
+    assert status_for(without_ignore, .UnusualProcess) == Option.Some(.Medium)
+
+    let with_ignore = diagnose_with_ignores(snap, 1766534400i64, DiagnosticThresholds {}, "notepad.exe, BUSY.EXE")
+    assert status_for(with_ignore, .UnusualProcess).is_none()
+
+    assert process_name_matches_ignore("busy.exe", "notepad.exe, BUSY.EXE")
+    assert process_name_matches_ignore("Busy.Exe", "  busy.exe  ")
+    assert !process_name_matches_ignore("busy.exe", "busy")
+    assert !process_name_matches_ignore("busy.exe", "")
+    assert !process_name_matches_ignore("busy.exe", " , ")
+}
+
+priv fn power_reading(health: Option<f64>) -> inspector.detect.PowerInfo {
+    inspector.detect.PowerInfo {
+        ac_online: Option.Some(true),
+        battery_present: true,
+        battery_percent: Option.Some(80u8),
+        charging: Option.Some(false),
+        battery_time_seconds: Option.None,
+        design_capacity_mwh: Option.Some(50000u64),
+        full_charge_capacity_mwh: Option.Some(36000u64),
+        current_capacity_mwh: Option.Some(30000u64),
+        health_percent: health,
+        cycle_count: Option.Some(420u32),
+        voltage_mv: Option.Some(12000u32),
+        rate_mw: Option.Some(-4000i32),
+    }
+}
+
+test "cpu thermal zone overheating rule" {
+    let thresholds = DiagnosticThresholds {}
+    let snap = empty_snapshot()
+    snap.cpu.temperature_c = Option.Some(86.0)
+    let report = diagnose(snap, 1766534400i64, thresholds)
+    assert status_for(report, .Overheating) == Option.Some(.Medium)
+
+    let snap2 = empty_snapshot()
+    snap2.cpu.temperature_c = Option.Some(98.5)
+    let report2 = diagnose(snap2, 1766534400i64, thresholds)
+    assert status_for(report2, .Overheating) == Option.Some(.Critical)
+
+    let snap3 = empty_snapshot()
+    snap3.cpu.temperature_c = Option.Some(60.0)
+    let report3 = diagnose(snap3, 1766534400i64, thresholds)
+    assert status_for(report3, .Overheating).is_none()
+
+    let strict = DiagnosticThresholds.for_profile(.Strict)
+    assert strict.cpu_temp_medium_c == 80.0
+}
+
+test "battery health rule" {
+    let snap = empty_snapshot()
+    snap.power = Option.Some(power_reading(Option.Some(72.0)))
+    let report = diagnose(snap, 1766534400i64, DiagnosticThresholds {})
+    assert status_for(report, .BatteryHealth) == Option.Some(.Medium)
+
+    let snap2 = empty_snapshot()
+    snap2.power = Option.Some(power_reading(Option.Some(52.0)))
+    let report2 = diagnose(snap2, 1766534400i64, DiagnosticThresholds {})
+    assert status_for(report2, .BatteryHealth) == Option.Some(.High)
+
+    let snap3 = empty_snapshot()
+    snap3.power = Option.Some(power_reading(Option.Some(96.0)))
+    let report3 = diagnose(snap3, 1766534400i64, DiagnosticThresholds {})
+    assert status_for(report3, .BatteryHealth).is_none()
+}
+
+test "real snapshot diagnostics run cleanly" {
+    provide { inspector.platform.WinSys, inspector.platform.GpuNative, inspector.platform.StorageNative, inspector.platform.ProcessNative, inspector.platform.NetworkNative, inspector.platform.PowerNative, inspector.platform.ThermalNative, inspector.platform.CpuCoreNative } {
+        let monitor = inspector.monitor.Monitor.new()
+        let snapshot = monitor.sample()
+        let report = diagnose(snapshot, 1798070400i64, DiagnosticThresholds {})
+        assert report.generated_at_unix == 1798070400i64
+        for finding in report.findings {
+            assert !finding.title.is_empty()
+            assert !finding.explanation.is_empty()
+            assert !finding.recommendation.is_empty()
+        }
+    }
+}
+
+
+test "threshold profiles" {
+    let balanced = DiagnosticThresholds.for_profile(.Balanced)
+    let strict = DiagnosticThresholds.for_profile(.Strict)
+    let relaxed = DiagnosticThresholds.for_profile(.Relaxed)
+    assert balanced.cpu_low == 65.0
+    assert strict.cpu_low == 50.0
+    assert relaxed.cpu_low == 75.0
+    assert strict.memory_low < balanced.memory_low
+    assert relaxed.memory_low > balanced.memory_low
+    assert ThresholdProfile.Strict.label() == "Strict"
+    assert !ThresholdProfile.Relaxed.description().is_empty()
+}
+
+
+
+
+
+

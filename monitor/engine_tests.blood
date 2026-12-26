@@ -1,0 +1,58 @@
+namespace inspector.monitor
+
+test "monitor sample produces consistent first and second snapshots" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, inspector.platform.WinSys, inspector.platform.GpuNative, inspector.platform.StorageNative, inspector.platform.ProcessNative, inspector.platform.NetworkNative, inspector.platform.PowerNative, inspector.platform.ThermalNative, inspector.platform.CpuCoreNative } {
+        let monitor = Monitor.new()
+        let first = monitor.sample()
+        assert first.elapsed_ms == 0u64
+        assert first.cpu.usage_percent.is_none()
+        assert first.memory.is_some()
+        assert first.gpus.len() >= 1u64
+        assert first.drives.len() >= 1u64
+        assert first.processes.len() > 0u64
+        let second = monitor.sample()
+        assert second.memory.is_some()
+        assert second.processes.len() > 0u64
+        for process in second.processes {
+            if process.cpu_percent is .Some(percent) {
+                assert percent >= 0.0 && percent <= 100.0
+            }
+        }
+        for drive in second.drives {
+            if drive.read_bytes_per_sec is .Some(rate) {
+                assert rate >= 0.0
+            }
+        }
+    }
+}
+
+test "async monitor loop sends a snapshot and stops on cancellation" {
+    provide { std.tasks.PoolTasks, inspector.platform.WinSys, inspector.platform.GpuNative, inspector.platform.StorageNative, inspector.platform.ProcessNative, inspector.platform.NetworkNative, inspector.platform.PowerNative, inspector.platform.ThermalNative, inspector.platform.CpuCoreNative } {
+        let channel = std.sync.Channel.new<SystemSnapshot>(2u64)
+        let interval = std.sync.Atomic.new(20u64)
+        let received: Option<SystemSnapshot> = scope {
+            let token = std.tasks.scope_token()
+            let task = fork {
+                monitor_loop(channel, interval, token)
+            }
+            let first = channel.recv_timeout(3000000000u64)
+            token.cancel()
+            let _ = std.tasks.Task.join(move task)
+            match first {
+                .Ok(snapshot) => Option.Some(snapshot),
+                .Err(_) => Option.None,
+            }
+        }
+        channel.release()
+        match received {
+            .Some(snapshot) => {
+                assert snapshot.memory.is_some()
+                assert snapshot.processes.len() > 0u64
+            },
+            .None => assert false,
+        }
+    }
+}
+
+
+

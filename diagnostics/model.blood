@@ -1,0 +1,187 @@
+/// Diagnostics data model: severities, findings, thresholds, and reports.
+namespace inspector.diagnostics
+
+@derive(Copy, Eq)
+pub enum Severity {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+pub fn Severity.label(severity: Severity) -> str {
+    match severity {
+        .Low => "Low",
+        .Medium => "Medium",
+        .High => "High",
+        .Critical => "Critical",
+    }
+}
+
+pub fn Severity.rank(severity: Severity) -> u8 {
+    match severity {
+        .Low => 1u8,
+        .Medium => 2u8,
+        .High => 3u8,
+        .Critical => 4u8,
+    }
+}
+
+@derive(Copy, Eq)
+pub enum DiagnosticCategory {
+    HighCpu,
+    HighMemory,
+    Overheating,
+    UnusualProcess,
+    LowDiskSpace,
+    OutdatedDriver,
+    BatteryHealth,
+}
+
+pub fn DiagnosticCategory.label(category: DiagnosticCategory) -> str {
+    match category {
+        .HighCpu => "CPU",
+        .HighMemory => "Memory",
+        .Overheating => "Overheating",
+        .UnusualProcess => "Unusual process",
+        .LowDiskSpace => "Low disk space",
+        .OutdatedDriver => "Outdated driver",
+        .BatteryHealth => "Battery health",
+    }
+}
+
+pub struct DiagnosticFinding {
+    pub category: DiagnosticCategory
+    pub severity: Severity
+    pub title: str
+    pub explanation: str
+    pub recommendation: str
+    /// Set for unusual-process findings so the UI can offer a one-click ignore.
+    pub process_name: Option<str> = Option.None
+}
+
+pub struct DiagnosticThresholds {
+    pub cpu_low: f64 = 65.0
+    pub cpu_medium: f64 = 80.0
+    pub cpu_high: f64 = 90.0
+    pub cpu_critical: f64 = 97.0
+    pub memory_low: f64 = 75.0
+    pub memory_medium: f64 = 85.0
+    pub memory_high: f64 = 92.0
+    pub memory_critical: f64 = 97.0
+    pub gpu_temp_medium_c: f64 = 80.0
+    pub gpu_temp_high_c: f64 = 88.0
+    pub gpu_temp_critical_c: f64 = 95.0
+    pub cpu_temp_medium_c: f64 = 85.0
+    pub cpu_temp_high_c: f64 = 92.0
+    pub cpu_temp_critical_c: f64 = 97.0
+    pub drive_temp_medium_c: f64 = 65.0
+    pub drive_temp_high_c: f64 = 75.0
+    pub drive_temp_critical_c: f64 = 85.0
+    pub driver_low_days: i64 = 730
+    pub driver_medium_days: i64 = 1460
+    pub driver_high_days: i64 = 2920
+    pub unusual_cpu_percent: f64 = 10.0
+    pub unusual_memory_percent: f64 = 5.0
+}
+
+
+@derive(Copy, Eq)
+pub enum ThresholdProfile {
+    Balanced,
+    Strict,
+    Relaxed,
+}
+
+pub fn ThresholdProfile.label(profile: ThresholdProfile) -> str {
+    match profile {
+        .Balanced => "Balanced",
+        .Strict => "Strict",
+        .Relaxed => "Relaxed",
+    }
+}
+
+pub fn ThresholdProfile.description(profile: ThresholdProfile) -> str {
+    match profile {
+        .Balanced => "Default thresholds for everyday monitoring.",
+        .Strict => "Sensitive thresholds that flag issues earlier.",
+        .Relaxed => "Higher thresholds that reduce low-priority alerts.",
+    }
+}
+
+pub fn DiagnosticThresholds.for_profile(profile: ThresholdProfile) -> DiagnosticThresholds {
+    match profile {
+        .Balanced => DiagnosticThresholds {},
+        .Strict => DiagnosticThresholds {
+            cpu_low: 50.0
+            cpu_medium: 70.0
+            cpu_high: 85.0
+            cpu_critical: 95.0
+            memory_low: 65.0
+            memory_medium: 75.0
+            memory_high: 88.0
+            memory_critical: 95.0
+            gpu_temp_medium_c: 75.0
+            gpu_temp_high_c: 84.0
+            gpu_temp_critical_c: 92.0
+            cpu_temp_medium_c: 80.0
+            cpu_temp_high_c: 88.0
+            cpu_temp_critical_c: 94.0
+            drive_temp_medium_c: 55.0
+            drive_temp_high_c: 68.0
+            drive_temp_critical_c: 80.0
+            driver_low_days: 365
+            driver_medium_days: 730
+            driver_high_days: 1460
+            unusual_cpu_percent: 5.0
+            unusual_memory_percent: 3.0
+        },
+        .Relaxed => DiagnosticThresholds {
+            cpu_low: 75.0
+            cpu_medium: 88.0
+            cpu_high: 95.0
+            cpu_critical: 99.0
+            memory_low: 85.0
+            memory_medium: 92.0
+            memory_high: 97.0
+            memory_critical: 99.0
+            gpu_temp_medium_c: 85.0
+            gpu_temp_high_c: 92.0
+            gpu_temp_critical_c: 98.0
+            cpu_temp_medium_c: 90.0
+            cpu_temp_high_c: 95.0
+            cpu_temp_critical_c: 99.0
+            drive_temp_medium_c: 70.0
+            drive_temp_high_c: 80.0
+            drive_temp_critical_c: 90.0
+            driver_low_days: 1095
+            driver_medium_days: 2190
+            driver_high_days: 3650
+            unusual_cpu_percent: 20.0
+            unusual_memory_percent: 10.0
+        },
+    }
+}
+pub struct DiagnosticReport {
+    pub generated_at_unix: i64
+    pub findings: Vec<DiagnosticFinding>
+}
+
+pub fn DiagnosticReport.highest_severity(report: DiagnosticReport) -> Option<Severity> {
+    let best: Option<Severity> = Option.None
+    for finding in report.findings {
+        match best {
+            .Some(current) => {
+                if finding.severity.rank() > current.rank() {
+                    best = Option.Some(finding.severity)
+                }
+            },
+            .None => {
+                best = Option.Some(finding.severity)
+            },
+        }
+    }
+    best
+}
+
+

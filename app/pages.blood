@@ -1,0 +1,950 @@
+namespace inspector.app
+
+priv fn draw_sidebar(mut v: ui.View<Msg>, s: AppState, p: Palette) {
+    let tight = s.window_h < 619.5
+    let narrow = is_narrow_layout(s)
+    let top_pad: f32 = if tight { 10.0 } else { 14.0 }
+    let bottom_pad: f32 = if tight { 8.0 } else { 12.0 }
+    let brand_gap: f32 = if tight { 6.0 } else { 8.0 }
+    let item_h: f32 = if tight { 30.0 } else { 34.0 }
+    let side_w: f32 = if narrow { 176.0 } else { 232.0 }
+    let side_x: f32 = if narrow { 8.0 } else { 16.0 }
+    let logo_size: f32 = if narrow { 23.0 } else { 26.0 }
+    let brand_size: f32 = if narrow { 20.5 } else { 23.0 }
+    let side_st = v.style(ui.Style { bg: .Some(p.sidebar), pad: ui.Insets { left: side_x, right: side_x, top: top_pad, bottom: bottom_pad } })
+    let brand_st = v.style(ui.Style { font: ui.Font.sized(brand_size, ui.FACE_BOLD), color: .Some(p.accent) })
+    let tag_st = v.style(ui.Style { font: ui.Font.sized(8.5, ui.FACE_MONO), color: .Some(p.muted) })
+    let stamp_st = v.style(ui.Style { bg: .Some(p.accent), radius: 0.0, pad: ui.Insets.xy(5.0, 1.0) })
+    let stamp_text_st = v.style(ui.Style { font: ui.Font.sized(8.5, ui.FACE_BOLD), color: .Some(p.bg) })
+    let footer_st = v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 2.0,
+        pad: ui.Insets.xy(10.0, 8.0),
+    })
+    let footer_title_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(p.text) })
+    let footer_sub_st = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_MONO), color: .Some(p.muted) })
+    let dot_st = v.style(ui.Style { bg: .Some(p.accent), radius: 4.0 })
+    let interval_label = s.sample_interval.label()
+    let span_text = std.text.show(history_span_seconds(s.sample_interval))
+    let footer_detail = "every ${interval_label} - ${span_text} s"
+    v.col("sidebar", ui.Box { style: side_st, w: .Fixed(side_w), h: .Fill, gap: 2.0 }) { mut v =>
+        v.row("brand", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }) { mut v =>
+            droplet_logo(mut v, "logo", logo_size, p.accent)
+            v.col("brand-text", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }) { mut v =>
+                v.text("name", "BLOOD", brand_st)
+                v.text("tag", "SYSTEM INSPECTOR", tag_st)
+            }
+        }
+        v.spacer("gap-brand", .Fill, .Fixed(brand_gap))
+        v.row("sec-mon", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            v.col("stamp", ui.Box { style: stamp_st, w: .Hug, h: .Hug }) { mut v =>
+                v.text("t", "MONITOR", stamp_text_st)
+            }
+        }
+        v.spacer("gap-mon", .Fill, .Fixed(3.0))
+        nav_item(mut v, "nav-dashboard", .Dashboard, s.page == .Dashboard, item_h, p)
+        nav_item(mut v, "nav-cpu", .Cpu, s.page == .Cpu, item_h, p)
+        nav_item(mut v, "nav-memory", .Memory, s.page == .Memory, item_h, p)
+        nav_item(mut v, "nav-gpu", .Gpu, s.page == .Gpu, item_h, p)
+        nav_item(mut v, "nav-storage", .Storage, s.page == .Storage, item_h, p)
+        nav_item(mut v, "nav-processes", .Processes, s.page == .Processes, item_h, p)
+        v.spacer("gap-sys", .Fill, .Fixed(6.0))
+        v.row("sec-sys", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            v.col("stamp", ui.Box { style: stamp_st, w: .Hug, h: .Hug }) { mut v =>
+                v.text("t", "SYSTEM", stamp_text_st)
+            }
+        }
+        v.spacer("gap-sys2", .Fill, .Fixed(3.0))
+        nav_item(mut v, "nav-network", .Network, s.page == .Network, item_h, p)
+        nav_item(mut v, "nav-power", .Power, s.page == .Power, item_h, p)
+        v.spacer("gap-ins", .Fill, .Fixed(6.0))
+        v.row("sec-ins", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            v.col("stamp", ui.Box { style: stamp_st, w: .Hug, h: .Hug }) { mut v =>
+                v.text("t", "INSIGHT", stamp_text_st)
+            }
+        }
+        v.spacer("gap-ins2", .Fill, .Fixed(3.0))
+        nav_item(mut v, "nav-diagnostics", .Diagnostics, s.page == .Diagnostics, item_h, p)
+        nav_item(mut v, "nav-reports", .Reports, s.page == .Reports, item_h, p)
+        nav_item(mut v, "nav-settings", .Settings, s.page == .Settings, item_h, p)
+        v.spacer("spacer", .Fill, .Fill)
+        v.col("footer", ui.Box { style: footer_st, w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            v.row("ft-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                v.rect("dot", ui.Box { style: dot_st, w: .Fixed(7.0), h: .Fixed(7.0) })
+                v.text("ft", if s.snapshot is .Some(_) { "monitoring active" } else { "starting monitor..." }, footer_title_st)
+            }
+            v.text("fs", footer_detail, footer_sub_st)
+        }
+    }
+}
+
+priv fn top_icon(mut v: ui.View<Msg>, key: str, glyph: Glyph, target: Page, active: bool, p: Palette) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { p.accent } else { ui.Color.clear() }),
+        hover_bg: .Some(if active { ui.Color.mix_srgb(p.accent, p.text, 0.12) } else { p.surface_alt }),
+        radius: 1.0,
+    })
+    let tint = if active { p.bg } else { p.muted }
+    v.col(key, ui.Box { style: st, w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.SelectPage(target))
+        glyph_icon(mut v, "ic", glyph, tint, 16.0)
+    }
+}
+
+priv fn top_action_icon(mut v: ui.View<Msg>, key: str, glyph: Glyph, active: bool, move msg: Msg, p: Palette) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { p.accent } else { ui.Color.clear() }),
+        hover_bg: .Some(if active { ui.Color.mix_srgb(p.accent, p.text, 0.12) } else { p.surface_alt }),
+        pressed_bg: .Some(if active { ui.Color.mix_srgb(p.accent, p.text, 0.2) } else { p.surface_alt }),
+        radius: 1.0,
+    })
+    let tint = if active { p.bg } else { p.muted }
+    v.col(key, ui.Box { style: st, w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        glyph_icon(mut v, "ic", glyph, tint, 16.0)
+    }
+}
+
+priv fn draw_topbar(mut v: ui.View<Msg>, s: AppState, p: Palette) {
+    let top_x: f32 = if is_narrow_layout(s) { 16.0 } else { 26.0 }
+    let crumb_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.muted) })
+    let bar_st = v.style(ui.Style { bg: .Some(p.accent), radius: 0.0 })
+    let caps_st = v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 2.0,
+        pad: ui.Insets.xy(4.0, 4.0),
+    })
+    v.row("topbar", ui.Box {
+        w: .Fill,
+        h: .Fixed(50.0),
+        align: .Center,
+        justify: .SpaceBetween,
+        gap: 12.0,
+        pad: ui.Insets { left: top_x, right: top_x, top: 8.0, bottom: 2.0 },
+    }) { mut v =>
+        v.row("crumb", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.text("crumb-text", s.page.label(), crumb_st)
+            v.rect("crumb-bar", ui.Box { style: bar_st, w: .Fixed(2.0), h: .Fixed(14.0) })
+        }
+        v.row("quick", ui.Box { style: caps_st, w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+            top_icon(mut v, "q-home", .Home, .Dashboard, s.page == .Dashboard, p)
+            top_icon(mut v, "q-cpu", .Chip, .Cpu, s.page == .Cpu, p)
+            top_icon(mut v, "q-diag", .Bars, .Diagnostics, s.page == .Diagnostics, p)
+            top_icon(mut v, "q-power", .Bolt, .Power, s.page == .Power, p)
+            top_icon(mut v, "q-settings", .Sliders, .Settings, s.page == .Settings, p)
+            top_action_icon(mut v, "q-mini", .Monitor, s.mini_mode, .ToggleMiniMode, p)
+        }
+    }
+}
+
+priv fn draw_bottombar(mut v: ui.View<Msg>, s: AppState, p: Palette) {
+    let live = s.snapshot is .Some(_)
+    let line_st = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(p.accent, p.bg, 0.5)) })
+    let title_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.text) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(p.muted) })
+    let link_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.accent_bright) })
+    let dot_st = v.style(ui.Style { bg: .Some(if live { p.accent } else { p.warning }), radius: 4.0 })
+    let action_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(p.accent_soft),
+        radius: 1.0,
+        pad: ui.Insets.xy(8.0, 5.0),
+    })
+    let narrow = is_narrow_layout(s)
+    let bottom_x: f32 = if narrow { 16.0 } else { 26.0 }
+    let interval_label = s.sample_interval.label()
+    let span_text = std.text.show(history_span_seconds(s.sample_interval))
+    let detail = "every ${interval_label} - ${span_text} s history"
+    v.col("bottom-wrap", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.rect("bottom-line", ui.Box { style: line_st, w: .Fill, h: .Fixed(1.0) })
+        v.row("bottombar", ui.Box {
+            w: .Fill,
+            h: .Fixed(46.0),
+            align: .Center,
+            justify: .SpaceBetween,
+            gap: 12.0,
+            pad: ui.Insets { left: bottom_x, right: bottom_x, top: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            v.row("live", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                glyph_icon(mut v, "bars-ic", .Bars, p.accent, 15.0)
+                v.rect("dot", ui.Box { style: dot_st, w: .Fixed(7.0), h: .Fixed(7.0) })
+                v.text("title", "live monitoring", title_st)
+                v.text("detail", detail, sub_st)
+            }
+            if !narrow {
+                v.text("shortcut-hint", "Ctrl+M mini mode", sub_st)
+            }
+            v.row("action", ui.Box {
+                style: action_st,
+                w: .Hug,
+                h: .Hug,
+                align: .Center,
+                gap: 6.0,
+            }) { mut v =>
+                v.on_click(.SelectPage(.Diagnostics))
+                glyph_icon(mut v, "pulse-ic", .Pulse, p.accent_bright, 15.0)
+                v.text("label", "system diagnostics", link_st)
+                chevron_icon(mut v, "chev", p.accent_bright, 10.0)
+            }
+        }
+    }
+}
+
+priv fn draw_collecting(mut v: ui.View<Msg>, p: Palette) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 2.0,
+        pad: ui.Insets.all(20.0),
+    })
+    let title_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(p.muted) })
+    v.col("collecting", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.text("title", "Collecting live system data...", title_st)
+        v.text("body", "The monitor task samples hardware in the background. This view updates automatically.", body_st)
+    }
+}
+
+priv fn cpu_model_text(s: AppState) -> str {
+    match s.cpu.model {
+        .Some(model) => model.clone(),
+        .None => "Unavailable",
+    }
+}
+
+priv fn core_count_text(s: AppState) -> str {
+    match s.cpu.physical_cores {
+        .Some(count) => std.text.show(count),
+        .None => "Unavailable",
+    }
+}
+
+priv fn draw_alert_banner(mut v: ui.View<Msg>, s: AppState, p: Palette) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(ui.Color.mix_srgb(p.surface, p.accent, 0.12)),
+        border: .Some(p.accent),
+        border_w: 1.0,
+        radius: 2.0,
+        pad: ui.Insets.all(14.0),
+    })
+    let stamp_st = v.style(ui.Style { bg: .Some(p.accent), radius: 0.0, pad: ui.Insets.xy(6.0, 2.0) })
+    let stamp_text_st = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_BOLD), color: .Some(p.bg) })
+    let title_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_BOLD), color: .Some(p.text) })
+    let detail_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(p.code) })
+    let kind_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(p.muted) })
+    let link_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(p.accent_soft),
+        radius: 1.0,
+        pad: ui.Insets.xy(6.0, 3.0),
+    })
+    let link_text_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(p.accent_bright) })
+    let count_text = std.text.show(s.alert_engine.active.len())
+    let headline = "${count_text} sustained alert(s) active"
+    v.col("alert-banner", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.row("ab-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.col("stamp", ui.Box { style: stamp_st, w: .Hug, h: .Hug }) { mut v =>
+                v.text("t", "ALERTS", stamp_text_st)
+            }
+            v.text("headline", headline, title_st)
+            v.space()
+            v.row("dismiss", ui.Box { style: link_st, w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                v.on_click(.DismissAlerts)
+                v.text("label", "dismiss", link_text_st)
+                chevron_icon(mut v, "chev", p.accent_bright, 9.0)
+            }
+            v.row("open", ui.Box { style: link_st, w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                v.on_click(.SelectPage(.Diagnostics))
+                v.text("label", "diagnostics", link_text_st)
+                chevron_icon(mut v, "chev", p.accent_bright, 9.0)
+            }
+        }
+        let limit = if s.alert_engine.active.len() < 4u64 { s.alert_engine.active.len() } else { 4u64 }
+        for i in 0..limit {
+            let alert = s.alert_engine.active[i]
+            let alert_title = alert.title
+            let alert_detail = alert.detail
+            let kind = alert.kind.label()
+            let dot_st = v.style(ui.Style { bg: .Some(severity_color(p, Option.Some(alert.severity))), radius: 4.0 })
+            v.row("ab-row-${i}", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.rect("dot", ui.Box { style: dot_st, w: .Fixed(7.0), h: .Fixed(7.0) })
+                v.text("title", alert_title, title_st)
+                v.text("detail", alert_detail, detail_st)
+                v.space()
+                v.text("kind", kind, kind_st)
+            }
+        }
+    }
+}
+priv fn draw_dashboard(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    page_header(mut v, s, p)
+    match s.snapshot {
+        .Some(snap) => {
+            if s.alerts_enabled && !s.alerts_banner_dismissed && s.alert_engine.active.len() > 0u64 {
+                draw_alert_banner(mut v, s, p)
+            }
+            let cpu_value = match snap.cpu.usage_percent {
+                .Some(value) => fmt_percent(value),
+                .None => "N/A",
+            }
+            let cpu_ratio = match snap.cpu.usage_percent {
+                .Some(value) => Option<f32>.Some(value.to_f32() / 100.0),
+                .None => Option<f32>.None,
+            }
+            let cpu_color = match snap.cpu.usage_percent {
+                .Some(value) => metric_color(p, value),
+                .None => p.muted,
+            }
+            let cores_text = core_count_text(s)
+            let threads_text = std.text.show(s.cpu.logical_processors)
+            let cpu_sub = "${cores_text}C / ${threads_text}T"
+
+            let (mem_value, mem_ratio, mem_color, mem_total_text) = match snap.memory {
+                .Some(memory) => {
+                    let total_text = fmt_gib(memory.total_bytes)
+                    (
+                        fmt_percent(memory.usage_percent),
+                        Option<f32>.Some(memory.usage_percent.to_f32() / 100.0),
+                        metric_color(p, memory.usage_percent),
+                        total_text,
+                    )
+                },
+                .None => ("N/A", Option<f32>.None, p.muted, "Unavailable"),
+            }
+
+            let gpu_ix: u64 = 0u64
+            let best_vram: u64 = 0u64
+            for i in 0..snap.gpus.len() {
+                if snap.gpus[i].dedicated_video_memory_bytes > best_vram {
+                    best_vram = snap.gpus[i].dedicated_video_memory_bytes
+                    gpu_ix = i
+                }
+            }
+            let (gpu_value, gpu_ratio, gpu_color, gpu_sub) = if snap.gpus.len() > 0u64 {
+                let gpu = snap.gpus[gpu_ix]
+                let util_text = match gpu.utilization_percent {
+                    .Some(value) => fmt_percent(value),
+                    .None => "N/A",
+                }
+                let util_ratio = match gpu.utilization_percent {
+                    .Some(value) => Option.Some(value.to_f32() / 100.0),
+                    .None => Option<f32>.None,
+                }
+                let util_color = match gpu.utilization_percent {
+                    .Some(value) => metric_color(p, value),
+                    .None => p.muted,
+                }
+                let short_name = short_gpu_name(gpu.name)
+                (util_text, util_ratio, util_color, short_name)
+            } else {
+                ("N/A", Option<f32>.None, p.muted, "No GPU")
+            }
+
+            let drive_ix: u64 = 0u64
+            for i in 0..snap.drives.len() {
+                if snap.drives[i].root == "C:\\" {
+                    drive_ix = i
+                    break
+                }
+            }
+            let (drive_value, drive_ratio, drive_color, drive_sub) = if snap.drives.len() > 0u64 {
+                let drive = snap.drives[drive_ix]
+                let usage_text = match drive.usage_percent {
+                    .Some(value) => fmt_percent(value),
+                    .None => "N/A",
+                }
+                let usage_ratio = match drive.usage_percent {
+                    .Some(value) => Option<f32>.Some(value.to_f32() / 100.0),
+                    .None => Option<f32>.None,
+                }
+                let color = space_color(p, drive.space_status)
+                let root = drive.root
+                let sub: str = match drive.total_bytes {
+                    .Some(total) => {
+                        let total_text = fmt_gib(total)
+                        if root.ends_with("\\") && root.len() > 1u64 {
+                            let trimmed = root[0..root.len - 1u64]
+                            "${trimmed} / ${total_text}"
+                        } else {
+                            "${root} / ${total_text}"
+                        }
+                    },
+                    .None => root.clone(),
+                }
+                (usage_text, usage_ratio, color, sub)
+            } else {
+                ("N/A", Option<f32>.None, p.muted, "No drive")
+            }
+
+            let (power_text, power_ratio, power_color, power_detail) = match snap.power {
+                .Some(power) => {
+                    if power.battery_present {
+                        let p_text = match power.battery_percent {
+                            .Some(percent) => fmt_percent(percent.to_f64()),
+                            .None => "Unavailable",
+                        }
+                        let p_ratio = match power.battery_percent {
+                            .Some(percent) => Option<f32>.Some(percent.to_f32() / 100.0),
+                            .None => Option<f32>.None,
+                        }
+                        let p_color = match power.battery_percent {
+                            .Some(percent) => if percent <= 20u8 {
+                                p.critical
+                            } else if percent <= 40u8 {
+                                p.warning
+                            } else {
+                                p.accent
+                            },
+                            .None => p.muted,
+                        }
+                        let state_text = match power.charging {
+                            .Some(true) => "Charging",
+                            .Some(false) => "On battery",
+                            .None => "Battery",
+                        }
+                        let detail = if power.ac_online is .Some(true) {
+                            "${state_text} - AC online"
+                        } else if power.ac_online is .Some(false) {
+                            "${state_text} - AC offline"
+                        } else {
+                            state_text
+                        }
+                        (p_text, p_ratio, p_color, detail)
+                    } else {
+                        ("No battery", Option<f32>.None, p.muted, "No battery detected")
+                    }
+                },
+                .None => ("Unavailable", Option<f32>.None, p.muted, "Power information unavailable"),
+            }
+
+            let (net_text, net_color, net_detail) = match primary_network_index(snap.network) {
+                .Some(chosen) => {
+                    let adapter = snap.network[chosen]
+                    let adapter_name = adapter.name
+                    let down_text = match adapter.download_bps {
+                        .Some(rate) => fmt_rate(rate),
+                        .None => "waiting",
+                    }
+                    let up_text = match adapter.upload_bps {
+                        .Some(rate) => fmt_rate(rate),
+                        .None => "waiting",
+                    }
+                    let kind_label = adapter.kind.label()
+                    let detail = "${kind_label} - ${adapter_name} - up ${up_text}"
+                    (down_text, p.accent, detail)
+                },
+                .None => ("Offline", p.muted, "No active network adapter"),
+            }
+
+            // Reference layout: tall health gauge beside a 2x2 grid of radial gauges.
+            // Narrow windows stack a compact health strip above the full-width gauge grid.
+            let narrow_dash = is_narrow_layout(s)
+            if narrow_dash {
+                health_strip(mut v, s, p)
+            }
+            v.row("dash-main", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 12.0 }) { mut v =>
+                if !narrow_dash {
+                    health_card(mut v, s, p)
+                }
+                v.col("gauges", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                    v.grid(
+                        "gauge-row-1",
+                        ui.Box { w: .Fill, h: .Hug, gap: 12.0 },
+                        [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
+                    ) { mut v =>
+                        gauge_card(mut v, GaugeCardSpec {
+                            key: "gauge-cpu",
+                            target: .Cpu,
+                            glyph: .Chip,
+                            title: "CPU",
+                            subtitle: cpu_sub,
+                            value: cpu_value,
+                            caption: "UTILIZATION",
+                            fraction: cpu_ratio,
+                        }, p)
+                        gauge_card(mut v, GaugeCardSpec {
+                            key: "gauge-gpu",
+                            target: .Gpu,
+                            glyph: .Fan,
+                            title: "GPU",
+                            subtitle: gpu_sub,
+                            value: gpu_value,
+                            caption: "UTILIZATION",
+                            fraction: gpu_ratio,
+                        }, p)
+                    }
+                    v.grid(
+                        "gauge-row-2",
+                        ui.Box { w: .Fill, h: .Hug, gap: 12.0 },
+                        [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
+                    ) { mut v =>
+                        let mem_sub = mem_total_text
+                        gauge_card(mut v, GaugeCardSpec {
+                            key: "gauge-ram",
+                            target: .Memory,
+                            glyph: .Memory,
+                            title: "RAM",
+                            subtitle: mem_sub,
+                            value: mem_value,
+                            caption: "UTILIZATION",
+                            fraction: mem_ratio,
+                        }, p)
+                        gauge_card(mut v, GaugeCardSpec {
+                            key: "gauge-storage",
+                            target: .Storage,
+                            glyph: .Drive,
+                            title: "Storage",
+                            subtitle: drive_sub,
+                            value: drive_value,
+                            caption: "UTILIZATION",
+                            fraction: drive_ratio,
+                        }, p)
+                    }
+                }
+            }
+
+            v.grid(
+                "trends",
+                ui.Box { w: .Fill, h: .Hug, gap: 12.0 },
+                [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
+            ) { mut v =>
+                chart_card(mut v, "chart-cpu", "CPU usage", "last 60 samples", s.cpu_history, cpu_color, p)
+                chart_card(mut v, "chart-memory", "Memory usage", "last 60 samples", s.memory_history, mem_color, p)
+            }
+
+            // Compact power and network links keep those dashboard readouts one click away.
+            let mini_st = v.style(ui.Style {
+                bg: .Some(p.surface),
+                hover_bg: .Some(ui.Color.mix_srgb(p.surface, p.text, 0.035)),
+                pressed_bg: .Some(p.surface_alt),
+                border: .Some(p.border),
+                border_w: 1.0,
+                radius: 2.0,
+                pad: ui.Insets.all(14.0),
+            })
+            let mini_title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_BOLD), color: .Some(p.text) })
+            let mini_value_st = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_BOLD), color: .Some(p.text) })
+            let mini_detail_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(p.muted) })
+            let mini_tile_st = v.style(ui.Style { bg: .Some(p.surface_alt), border: .Some(p.border), border_w: 1.0, radius: 1.0 })
+            v.grid(
+                "links",
+                ui.Box { w: .Fill, h: .Hug, gap: 12.0 },
+                [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
+            ) { mut v =>
+                v.col("power-mini", ui.Box { style: mini_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.on_click(.SelectPage(.Power))
+                    v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                        v.row("name", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                            v.col("tile", ui.Box { style: mini_tile_st, w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center }) { mut v =>
+                                glyph_icon(mut v, "glyph", .Bolt, p.accent_bright, 15.0)
+                            }
+                            v.text("title", "Power", mini_title_st)
+                        }
+                        v.text("value", power_text, mini_value_st)
+                    }
+                    if power_ratio is .Some(ratio) {
+                        progress_segments(mut v, "bar", ratio, power_color, p)
+                    }
+                    v.text("detail", power_detail, mini_detail_st)
+                }
+                v.col("network-mini", ui.Box { style: mini_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.on_click(.SelectPage(.Network))
+                    v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                        v.row("name", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                            v.col("tile", ui.Box { style: mini_tile_st, w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center }) { mut v =>
+                                glyph_icon(mut v, "glyph", .Wifi, p.accent_bright, 15.0)
+                            }
+                            v.text("title", "Network", mini_title_st)
+                        }
+                        v.text("value", net_text, mini_value_st)
+                    }
+                    v.text("detail", net_detail, mini_detail_st)
+                }
+            }
+
+            let card_st = v.style(ui.Style {
+                bg: .Some(p.surface),
+                hover_bg: .Some(p.surface_alt),
+                border: .Some(p.border),
+                border_w: 1.0,
+                radius: 2.0,
+                pad: ui.Insets.all(16.0),
+            })
+            let body_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.muted) })
+            let item_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.text) })
+            let cpu_model = cpu_model_text(s)
+            let gpu_count_text = std.text.show(snap.gpus.len())
+            let drive_count_text = std.text.show(snap.drives.len())
+            let cores_text2 = core_count_text(s)
+            let threads_text2 = std.text.show(s.cpu.logical_processors)
+            let mem_total_text2 = match snap.memory {
+                .Some(memory) => fmt_gib(memory.total_bytes),
+                .None => "Unavailable",
+            }
+            let (diag_overall, diag_count): (Option<inspector.diagnostics.Severity>, u64) = match s.report {
+                .Some(report) => (report.highest_severity(), report.findings.len()),
+                .None => (Option<inspector.diagnostics.Severity>.None, 0u64),
+            }
+            let diag_color = severity_color(p, diag_overall)
+            let diag_st = v.style(ui.Style { bg: .Some(diag_color), radius: 4.0 })
+            let diag_overall_text = match diag_overall {
+                .Some(severity) => {
+                    let label = severity.label()
+                    "Overall: ${label}"
+                },
+                .None => "No issues detected",
+            }
+            let system_label = machine_system_text(s.machine)
+            let windows_label = machine_windows_text(s.machine)
+            let bios_label = machine_bios_text(s.machine)
+            let uptime_label = fmt_uptime_ms(snap.timestamp_ms)
+            v.col("lower", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                v.col("hardware-card", ui.Box { style: v.style(ui.Style {
+                    bg: .Some(p.surface),
+                    border: .Some(p.border),
+                    border_w: 1.0,
+                    radius: 2.0,
+                    pad: ui.Insets.all(16.0),
+                }), w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                    panel_title(mut v, "hardware-head", "Hardware", "current machine", p)
+                    info_row(mut v, "hw-cpu", "Processor", cpu_model, p)
+                    info_row(mut v, "hw-cores", "Cores / threads", "${cores_text2} / ${threads_text2}", p)
+                    info_row(mut v, "hw-ram", "Installed RAM", mem_total_text2, p)
+                    info_row(mut v, "hw-gpus", "Graphics adapters", gpu_count_text, p)
+                    info_row(mut v, "hw-drives", "Logical drives", drive_count_text, p)
+                    info_row(mut v, "hw-system", "System", system_label, p)
+                    info_row(mut v, "hw-windows", "Windows", windows_label, p)
+                    info_row(mut v, "hw-bios", "BIOS", bios_label, p)
+                    info_row(mut v, "hw-uptime", "Uptime", uptime_label, p)
+                }
+                v.col("diag-card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                    v.on_click(.SelectPage(.Diagnostics))
+                    panel_title(mut v, "diag-head", "Health summary", "click for diagnostics", p)
+                    v.row("diag-overall", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        v.rect("dot", ui.Box { style: diag_st, w: .Fixed(8.0), h: .Fixed(8.0) })
+                        v.text("overall", diag_overall_text, item_st)
+                    }
+                    if diag_count == 0u64 {
+                        v.text("clean", "No issues detected by the current rule set.", body_st)
+                    } else {
+                        match s.report {
+                            .Some(report) => {
+                                let limit = if report.findings.len() < 3u64 { report.findings.len() } else { 3u64 }
+                                for i in 0..limit {
+                                    let finding = report.findings[i]
+                                    let sev_label = finding.severity.label()
+                                    let title = finding.title
+                                    v.text("finding-${i}", "${sev_label}: ${title}", body_st)
+                                }
+                            },
+                            .None => {},
+                        }
+                    }
+                }
+            }
+
+        },
+        .None => draw_collecting(mut v, p),
+    }
+}
+
+
+
+priv fn draw_per_core_card(mut v: ui.View<Msg>, cores: [f32], p: Palette) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 2.0,
+        pad: ui.Insets.all(16.0),
+    })
+    let count_text = std.text.show(cores.len())
+    let sub = if cores.len() == 0u64 {
+        "unavailable"
+    } else {
+        "${count_text} logical processors"
+    }
+    let body_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.muted) })
+    v.col("cpu-cores", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        panel_title(mut v, "cores-head", "Per-core utilization", sub, p)
+        if cores.len() == 0u64 {
+            v.text("cores-empty", "Per-core CPU utilization is unavailable in this session.", body_st)
+        } else {
+            let cell_st = v.style(ui.Style {
+                bg: .Some(p.surface_alt),
+                border: .Some(p.border),
+                border_w: 1.0,
+                radius: 1.0,
+                pad: ui.Insets.all(10.0),
+            })
+            let name_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(p.muted) })
+            let value_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+            let rows = (cores.len() + 3u64) / 4u64
+            for r in 0..rows {
+                v.row("core-row-${r}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Start }) { mut v =>
+                    for c in 0..4u64 {
+                        let ix = r * 4u64 + c
+                        if ix < cores.len() {
+                            let value = cores[ix]
+                            let color = metric_color(p, value.to_f64())
+                            let text = fmt_percent(value.to_f64())
+                            let label = "CPU ${ix}"
+                            v.col("core-${ix}", ui.Box { style: cell_st, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                                v.row("core-top", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                                    v.text("name", label, name_st)
+                                    v.text("pct", text, value_st)
+                                }
+                                progress_segments(mut v, "core-bar", value / 100.0, color, p)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_cpu_page(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    page_header(mut v, s, p)
+    match s.snapshot {
+        .Some(snap) => {
+            let model = cpu_model_text(s)
+            let cores = core_count_text(s)
+            let threads = std.text.show(s.cpu.logical_processors)
+            let arch = s.cpu.architecture.label()
+            let nominal = match s.cpu.nominal_mhz {
+                .Some(value) => fmt_mhz(value),
+                .None => "Unavailable",
+            }
+            let usage_text = match snap.cpu.usage_percent {
+                .Some(value) => fmt_percent(value),
+                .None => "Unavailable",
+            }
+            let usage_ratio = match snap.cpu.usage_percent {
+                .Some(value) => Option<f32>.Some(value.to_f32() / 100.0),
+                .None => Option<f32>.None,
+            }
+            let usage_color = match snap.cpu.usage_percent {
+                .Some(value) => metric_color(p, value),
+                .None => p.muted,
+            }
+            let temp_text: str = match snap.cpu.temperature_c {
+                .Some(value) => {
+                    let formatted = fmt_one_decimal(value)
+                    "${formatted} C (ACPI thermal zone)"
+                },
+                .None => "Unavailable",
+            }
+            let load_detail: str = match snap.cpu.temperature_c {
+                .Some(value) => {
+                    let formatted = fmt_one_decimal(value)
+                    "live sample - ${formatted} C"
+                },
+                .None => "live sample",
+            }
+            let current = match snap.cpu.current_mhz {
+                .Some(value) => fmt_mhz(value),
+                .None => "Unavailable",
+            }
+            let rated = match snap.cpu.max_mhz {
+                .Some(value) => {
+                    let text = fmt_mhz(value)
+                    "rated ${text}"
+                },
+                .None => "rated frequency unavailable",
+            }
+            let topo_value = "${cores} cores"
+            let topo_detail = "${threads} threads"
+            v.grid(
+                "cpu-cards",
+                ui.Box { w: .Fill, h: .Hug, gap: 12.0 },
+                [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
+            ) { mut v =>
+                metric_card(mut v, "cpu-load", .Cpu, "CURRENT LOAD", usage_text, load_detail, usage_ratio, usage_color, p)
+                metric_card(mut v, "cpu-clock", .Cpu, "CURRENT CLOCK", current, rated, Option.None, p.accent, p)
+                metric_card(mut v, "cpu-topology", .Cpu, "TOPOLOGY", topo_value, topo_detail, Option.None, p.accent, p)
+            }
+            chart_card(mut v, "cpu-chart", "CPU usage", "last 60 samples", s.cpu_history, usage_color, p)
+            draw_per_core_card(mut v, snap.per_core_cpu, p)
+            trend_chart_card(mut v, "cpu-temp-chart", "CPU thermal zone", "last 60 samples - ACPI zone", s.cpu_temp_history, 110.0f32, "C", p.warning, p)
+            let card_st = v.style(ui.Style {
+                bg: .Some(p.surface),
+                border: .Some(p.border),
+                border_w: 1.0,
+                radius: 2.0,
+                pad: ui.Insets.all(16.0),
+            })
+            v.col("cpu-details", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                panel_title(mut v, "det-head", "Processor details", "", p)
+                info_row(mut v, "det-model", "Model", model, p)
+                info_row(mut v, "det-arch", "Architecture", arch, p)
+                info_row(mut v, "det-cores", "Physical cores", cores, p)
+                info_row(mut v, "det-threads", "Logical processors", threads, p)
+                info_row(mut v, "det-nominal", "Nominal frequency", nominal, p)
+                info_row(mut v, "det-current", "Current frequency", current, p)
+                info_row(mut v, "det-temp", "CPU temperature", temp_text, p)
+            }
+        },
+        .None => draw_collecting(mut v, p),
+    }
+}
+
+priv fn draw_memory_page(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    page_header(mut v, s, p)
+    match s.snapshot {
+        .Some(snap) => match snap.memory {
+            .Some(memory) => {
+                let usage_text = fmt_percent(memory.usage_percent)
+                let usage_ratio = Option.Some(memory.usage_percent.to_f32() / 100.0)
+                let usage_color = metric_color(p, memory.usage_percent)
+                let total_text = fmt_gib(memory.total_bytes)
+                let used_text = fmt_gib(memory.used_bytes)
+                let available_text = fmt_gib(memory.available_bytes)
+                let usage_detail = "of ${total_text} installed"
+                v.grid(
+                    "memory-cards",
+                    ui.Box { w: .Fill, h: .Hug, gap: 12.0 },
+                    [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
+                ) { mut v =>
+                    metric_card(mut v, "mem-usage", .Memory, "MEMORY USAGE", usage_text, usage_detail, usage_ratio, usage_color, p)
+                    metric_card(mut v, "mem-used", .Memory, "USED", used_text, "currently allocated", Option.None, p.accent, p)
+                    metric_card(mut v, "mem-avail", .Memory, "AVAILABLE", available_text, "available to applications", Option.None, p.success, p)
+                }
+                chart_card(mut v, "mem-chart", "Memory usage", "last 60 samples", s.memory_history, usage_color, p)
+                let card_st = v.style(ui.Style {
+                    bg: .Some(p.surface),
+                    border: .Some(p.border),
+                    border_w: 1.0,
+                    radius: 2.0,
+                    pad: ui.Insets.all(16.0),
+                })
+                let body_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.muted) })
+                let row_title_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.text) })
+                let row_detail_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.muted) })
+                let row_value_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.code) })
+                v.grid(
+                    "memory-lower",
+                    ui.Box { w: .Fill, h: .Hug, gap: 12.0 },
+                    [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
+                ) { mut v =>
+                    v.col("mem-details", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                        panel_title(mut v, "md-head", "Memory details", "", p)
+                        info_row(mut v, "md-total", "Total installed", total_text, p)
+                        info_row(mut v, "md-used", "Used", used_text, p)
+                        info_row(mut v, "md-avail", "Available", available_text, p)
+                        info_row(mut v, "md-pct", "Usage", usage_text, p)
+                    }
+                    v.col("mem-top", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                        panel_title(mut v, "mt-head", "Top memory consumers", "applications", p)
+                        if s.top_memory.len() == 0u64 {
+                            v.text("empty", "Waiting for process data...", body_st)
+                        } else {
+                            for i in 0..s.top_memory.len() {
+                                let item = s.top_memory[i]
+                                let pid_text = std.text.show(item.pid)
+                                let pct_text = fmt_percent(item.memory_percent)
+                                let ws_text = fmt_mib(item.working_set_bytes)
+                                let detail = "PID ${pid_text} - ${ws_text}"
+                                let name = item.name
+                                v.row("mem-row-${i}", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
+                                    v.col("left", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                                        v.text("name", name, row_title_st)
+                                        v.text("detail", detail, row_detail_st)
+                                    }
+                                    v.text("pct", pct_text, row_value_st)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            .None => {
+                let card_st = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: 1.0, radius: 2.0, pad: ui.Insets.all(20.0) })
+                v.col("mem-unavailable", ui.Box { style: card_st, w: .Fill, h: .Hug }) { mut v =>
+                    v.text("msg", "Memory information is unavailable.", v.style(ui.Style { color: .Some(p.muted), font: ui.Font.sized(12.5, ui.FACE_MONO) }))
+                }
+            },
+        },
+        .None => draw_collecting(mut v, p),
+    }
+}
+
+/// Window-wide keyboard shortcuts. Ctrl maps to `ui.Mods.cmd` on every desktop host.
+/// Escape cancels a pending termination first, otherwise leaves mini mode.
+priv fn register_shortcuts(mut v: ui.View<Msg>, s: AppState) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Char { ch: 49u32 }, ctrl, .SelectPage(.Dashboard))
+    v.key(.Char { ch: 50u32 }, ctrl, .SelectPage(.Cpu))
+    v.key(.Char { ch: 51u32 }, ctrl, .SelectPage(.Memory))
+    v.key(.Char { ch: 52u32 }, ctrl, .SelectPage(.Gpu))
+    v.key(.Char { ch: 53u32 }, ctrl, .SelectPage(.Storage))
+    v.key(.Char { ch: 54u32 }, ctrl, .SelectPage(.Processes))
+    v.key(.Char { ch: 55u32 }, ctrl, .SelectPage(.Network))
+    v.key(.Char { ch: 56u32 }, ctrl, .SelectPage(.Power))
+    v.key(.Char { ch: 57u32 }, ctrl, .SelectPage(.Diagnostics))
+    v.key(.Char { ch: 48u32 }, ctrl, .SelectPage(.Settings))
+    v.key(.Char { ch: 114u32 }, ctrl, .SelectPage(.Reports))
+    v.key(.Char { ch: 109u32 }, ctrl, .ToggleMiniMode)
+    if s.pending_termination is .Some(_) {
+        v.key(.Escape, ui.Mods {}, .CancelTerminate)
+    } else if s.mini_mode {
+        v.key(.Escape, ui.Mods {}, .ToggleMiniMode)
+    }
+}
+
+pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    let p = app_palette(s)
+    if s.mini_mode {
+        draw_mini_monitor(s, mut v, p)
+    } else {
+        let narrow = is_narrow_layout(s)
+        let page_x: f32 = if narrow { 16.0 } else { 26.0 }
+        let root_st = v.style(ui.Style { bg: .Some(p.bg) })
+        let scroll_key = "scroll-${s.page.label()}-${s.nav_epoch}"
+        v.row("root", ui.Box { style: root_st, w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            register_shortcuts(mut v, s)
+            draw_sidebar(mut v, s, p)
+            v.rect("divider", ui.Box { style: v.style(ui.Style { bg: .Some(p.border) }), w: .Fixed(1.0), h: .Fill })
+            v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                draw_topbar(mut v, s, p)
+                v.scroll(scroll_key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col("page", ui.Box {
+                        style: v.style(ui.Style { pad: ui.Insets { left: page_x, right: page_x, top: 4.0, bottom: 24.0 } }),
+                        w: .Fill,
+                        h: .Hug,
+                        gap: 16.0,
+                    }) { mut v =>
+                        match s.page {
+                            .Dashboard => draw_dashboard(s, mut v, p),
+                            .Cpu => draw_cpu_page(s, mut v, p),
+                            .Memory => draw_memory_page(s, mut v, p),
+                            .Gpu => draw_gpu_page(s, mut v, p),
+                            .Storage => draw_storage_page(s, mut v, p),
+                            .Network => draw_network_page(s, mut v, p),
+                            .Power => draw_power_page(s, mut v, p),
+                            .Processes => draw_processes_page(s, mut v, p),
+                            .Diagnostics => draw_diagnostics_page(s, mut v, p),
+                            .Reports => draw_reports_page(s, mut v, p),
+                            .Settings => draw_settings_page(s, mut v, p),
+                        }
+                    }
+                }
+                draw_bottombar(mut v, s, p)
+            }
+        }
+    }
+}
+
+
+
+
+
+
+
+
+

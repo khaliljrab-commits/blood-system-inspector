@@ -1,0 +1,19 @@
+/// FFI surface for the minimal power/battery native shim (`native/power_win.c`).
+namespace inspector.platform
+
+pub shareable extern service PowerNative {
+    fn refresh() -> i32 = "inspector_power_refresh";
+    fn ac_status() -> i32 = "inspector_power_ac_status";
+    fn battery_flag() -> i32 = "inspector_power_battery_flag";
+    fn battery_percent() -> i32 = "inspector_power_battery_percent";
+    fn battery_seconds() -> i32 = "inspector_power_battery_seconds";
+    fn has_battery() -> i32 = "inspector_power_has_battery";
+    fn battery_has_info() -> i32 = "inspector_battery_has_info";
+    fn battery_has_status() -> i32 = "inspector_battery_has_status";
+    fn battery_design_mwh() -> u32 = "inspector_battery_design_mwh";
+    fn battery_full_mwh() -> u32 = "inspector_battery_full_mwh";
+    fn battery_current_mwh() -> u32 = "inspector_battery_current_mwh";
+    fn battery_rate_mw() -> i32 = "inspector_battery_rate_mw";
+    fn battery_voltage_mv() -> u32 = "inspector_battery_voltage_mv";
+    fn battery_cycle_count() -> u32 = "inspector_battery_cycle_count";
+}

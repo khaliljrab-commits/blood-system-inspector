@@ -1,0 +1,219 @@
+namespace inspector.alerts
+
+priv fn empty_snapshot() -> inspector.monitor.SystemSnapshot {
+    inspector.monitor.SystemSnapshot {
+        timestamp_ms: 1000u64,
+        elapsed_ms: 0u64,
+        cpu: inspector.monitor.CpuReading {
+            usage_percent: Option.None,
+            current_mhz: Option.None,
+            max_mhz: Option.None,
+            temperature_c: Option.None,
+        },
+        per_core_cpu: Vec.with_capacity<f32>(0u64),
+        memory: Option.None,
+        power: Option.None,
+        network: Vec.with_capacity<inspector.monitor.NetworkReading>(0u64),
+        gpus: Vec.with_capacity<inspector.monitor.GpuReading>(0u64),
+        drives: Vec.with_capacity<inspector.monitor.DriveReading>(0u64),
+        processes: Vec.with_capacity<inspector.detect.ProcessInfo>(0u64),
+    }
+}
+
+priv fn cpu_tick(cpu: Option<f64>, elapsed_ms: u64) -> inspector.monitor.SystemSnapshot {
+    let snap = empty_snapshot()
+    snap.cpu.usage_percent = cpu
+    snap.elapsed_ms = elapsed_ms
+    snap.timestamp_ms += elapsed_ms
+    snap
+}
+
+priv fn power_reading() -> inspector.detect.PowerInfo {
+    inspector.detect.PowerInfo {
+        ac_online: Option.Some(false),
+        battery_present: true,
+        battery_percent: Option.Some(15u8),
+        charging: Option.Some(false),
+        battery_time_seconds: Option.Some(1800u64),
+        design_capacity_mwh: Option.Some(50000u64),
+        full_charge_capacity_mwh: Option.Some(47000u64),
+        current_capacity_mwh: Option.Some(7000u64),
+        health_percent: Option.Some(94.0),
+        cycle_count: Option.Some(200u32),
+        voltage_mv: Option.Some(11500u32),
+        rate_mw: Option.Some(-12000i32),
+    }
+}
+
+priv fn critical_drive() -> inspector.monitor.DriveReading {
+    inspector.monitor.DriveReading {
+        index: 0i32,
+        root: "C:\\",
+        label: Option.None,
+        filesystem: Option.None,
+        kind: .Fixed,
+        total_bytes: Option.Some(100000000000u64),
+        available_bytes: Option.Some(2000000000u64),
+        used_bytes: Option.Some(98000000000u64),
+        usage_percent: Option.Some(98.0),
+        space_status: .Critical,
+        physical_disk: Option.Some(0u32),
+        physical_model: Option.None,
+        bus_type: .Nvme,
+        read_bytes_per_sec: Option.None,
+        write_bytes_per_sec: Option.None,
+        health: Option.None,
+    }
+}
+
+test "cpu alert needs sustained load and re-arms after clearing" {
+    let engine = AlertEngine.new()
+    let thresholds = inspector.settings.AlertPreferences {}
+    let raised0 = engine.evaluate(cpu_tick(Option.Some(95.0), 0u64), thresholds)
+    assert raised0.len() == 0u64
+    assert engine.active.len() == 0u64
+
+    let raised1 = engine.evaluate(cpu_tick(Option.Some(95.0), 2000u64), thresholds)
+    assert raised1.len() == 0u64
+    assert engine.active.len() == 0u64
+
+    let raised2 = engine.evaluate(cpu_tick(Option.Some(95.0), 3000u64), thresholds)
+    assert raised2.len() == 1u64
+    assert engine.active.len() == 1u64
+    assert engine.history.len() == 1u64
+    assert engine.history[0].kind == .HighCpu
+    assert engine.history[0].severity == .High
+    assert notification_summary(raised2).contains("CPU usage is high")
+
+    let raised3 = engine.evaluate(cpu_tick(Option.Some(95.0), 1000u64), thresholds)
+    assert raised3.len() == 0u64
+    assert engine.active.len() == 1u64
+    assert engine.raised_total == 1u64
+
+    let cleared = engine.evaluate(cpu_tick(Option.Some(20.0), 1000u64), thresholds)
+    assert cleared.len() == 0u64
+    assert engine.active.len() == 0u64
+
+    let again = engine.evaluate(cpu_tick(Option.Some(87.0), 5000u64), thresholds)
+    assert again.len() == 1u64
+    assert again[0].kind == .HighCpu
+    assert again[0].severity == .Medium
+    assert engine.raised_total == 2u64
+
+    engine.reset()
+    assert engine.active.len() == 0u64
+    assert engine.history.len() == 2u64
+    engine.clear_history()
+    assert engine.history.len() == 0u64
+}
+
+test "cpu thermal zone alert waits ten seconds" {
+    let engine = AlertEngine.new()
+    let thresholds = inspector.settings.AlertPreferences {}
+    let snap = empty_snapshot()
+    snap.cpu.temperature_c = Option.Some(96.0)
+    snap.elapsed_ms = 5000u64
+    let first = engine.evaluate(snap, thresholds)
+    assert first.len() == 0u64
+    assert engine.active.len() == 0u64
+
+    let snap2 = empty_snapshot()
+    snap2.cpu.temperature_c = Option.Some(96.0)
+    snap2.elapsed_ms = 5000u64
+    let second = engine.evaluate(snap2, thresholds)
+    assert second.len() == 1u64
+    assert second[0].kind == .CpuTemperature
+    assert second[0].severity == .High
+    assert engine.active.len() == 1u64
+}
+
+test "low battery and low disk alerts use sustained windows" {
+    let engine = AlertEngine.new()
+    let thresholds = inspector.settings.AlertPreferences {}
+    let snap = empty_snapshot()
+    snap.power = Option.Some(power_reading())
+    snap.elapsed_ms = 5000u64
+    let first = engine.evaluate(snap, thresholds)
+    assert first.len() == 0u64
+
+    let snap2 = empty_snapshot()
+    snap2.power = Option.Some(power_reading())
+    snap2.elapsed_ms = 5000u64
+    let second = engine.evaluate(snap2, thresholds)
+    assert second.len() == 1u64
+    assert second[0].kind == .LowBattery
+    assert second[0].severity == .High
+    assert engine.active.len() == 1u64
+
+    let snap3 = empty_snapshot()
+    snap3.drives.push(critical_drive())
+    snap3.elapsed_ms = 5000u64
+    let third = engine.evaluate(snap3, thresholds)
+    assert third.len() == 0u64
+    assert engine.active.len() == 0u64
+
+    let snap4 = empty_snapshot()
+    snap4.drives.push(critical_drive())
+    snap4.elapsed_ms = 5000u64
+    let fourth = engine.evaluate(snap4, thresholds)
+    assert fourth.len() == 1u64
+    assert fourth[0].kind == .LowDiskSpace
+    assert fourth[0].severity == .Critical
+    assert engine.active.len() == 1u64
+    assert engine.active[0].title.contains("C:\\")
+}
+
+test "notification summary combines simultaneous alerts" {
+    let first = AlertRecord {
+        key: "cpu",
+        kind: .HighCpu,
+        severity: .High,
+        title: "CPU usage is high",
+        detail: "95.0% for at least 5 s",
+        uptime_ms: 5000u64,
+    }
+    let second = AlertRecord {
+        key: "memory",
+        kind: .HighMemory,
+        severity: .Medium,
+        title: "Memory usage is high",
+        detail: "86.0% for at least 5 s",
+        uptime_ms: 5000u64,
+    }
+    let records = Vec.with_capacity<AlertRecord>(2u64)
+    records.push(first)
+    records.push(second)
+    let summary = notification_summary(records)
+    assert summary.contains("CPU usage is high: 95.0% for at least 5 s (+1 more)")
+    assert AlertKind.LowBattery.label() == "Battery"
+    let empty = Vec.with_capacity<AlertRecord>(0u64)
+    assert notification_summary(empty).is_empty()
+}
+
+
+test "custom thresholds durations and disabled rules" {
+    let engine = AlertEngine.new()
+    let disabled = (inspector.settings.AlertPreferences {})
+        .adjust_threshold(.Cpu, -35i32)
+        .adjust_seconds(.Cpu, -4i32)
+        .set_enabled(.Cpu, false)
+    let ignored = engine.evaluate(cpu_tick(Option.Some(95.0), 5000u64), disabled)
+    assert ignored.len() == 0u64
+    assert engine.active.len() == 0u64
+
+    let custom = disabled.set_enabled(.Cpu, true)
+    assert custom.cpu.threshold == 50u32
+    assert custom.cpu.seconds == 1u32
+    let quick = engine.evaluate(cpu_tick(Option.Some(52.0), 1000u64), custom)
+    assert quick.len() == 1u64
+    assert quick[0].kind == .HighCpu
+    assert quick[0].severity == .Medium
+    assert quick[0].detail.contains("at least 1 s")
+
+    let raised = engine.evaluate(cpu_tick(Option.Some(60.0), 1000u64), custom)
+    assert raised.len() == 0u64
+    assert engine.active.len() == 1u64
+    assert engine.active[0].severity == .High
+}
+
+

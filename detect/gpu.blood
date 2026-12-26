@@ -1,0 +1,152 @@
+/// GPU detection: DXGI adapters, driver info, and optional sensor readings.
+namespace inspector.detect
+
+@derive(Copy, Eq)
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+    Intel,
+    Microsoft,
+    Other,
+}
+
+pub fn GpuVendor.label(vendor: GpuVendor) -> str {
+    match vendor {
+        .Nvidia => "NVIDIA",
+        .Amd => "AMD",
+        .Intel => "Intel",
+        .Microsoft => "Microsoft",
+        .Other => "Other",
+    }
+}
+
+pub fn vendor_from_id(vendor_id: u32) -> GpuVendor {
+    if vendor_id == 0x10DEu32 {
+        .Nvidia
+    } else if vendor_id == 0x1002u32 {
+        .Amd
+    } else if vendor_id == 0x8086u32 {
+        .Intel
+    } else if vendor_id == 0x1414u32 {
+        .Microsoft
+    } else {
+        .Other
+    }
+}
+
+pub struct GpuAdapter {
+    pub index: i32
+    pub name: str
+    pub vendor: GpuVendor
+    pub vendor_id: u32
+    pub device_id: u32
+    pub dedicated_video_memory_bytes: u64
+    pub shared_system_memory_bytes: u64
+    pub driver_version: Option<str>
+    pub driver_date: Option<str>
+}
+
+@derive(Copy)
+pub struct GpuSensors {
+    pub utilization_percent: Option<f64>
+    pub memory_used_bytes: Option<u64>
+    pub temperature_c: Option<f64>
+    pub fan_percent: Option<u32>
+}
+
+/// Returns `None` when DXGI enumeration itself fails.
+pub fn gpu_adapters() -> Option<Vec<GpuAdapter>> needs { inspector.platform.GpuNative } {
+    let count = inspector.platform.GpuNative.adapter_count()
+    if count < 0 {
+        return Option.None
+    }
+    let adapters = Vec.with_capacity<GpuAdapter>(count.to_u64())
+    for i in 0i32..count {
+        let name_text = adapter_text(i, .Name)
+        let vendor_id = inspector.platform.GpuNative.adapter_vendor_id(i)
+        let device_id = inspector.platform.GpuNative.adapter_device_id(i)
+        adapters.push(GpuAdapter {
+            index: i,
+            name: name_text ?? "Unavailable",
+            vendor: vendor_from_id(vendor_id),
+            vendor_id,
+            device_id,
+            dedicated_video_memory_bytes: inspector.platform.GpuNative.dedicated_video_memory(i),
+            shared_system_memory_bytes: inspector.platform.GpuNative.shared_system_memory(i),
+            driver_version: adapter_text(i, .DriverVersion),
+            driver_date: adapter_text(i, .DriverDate),
+        })
+    }
+    Option.Some(adapters)
+}
+
+@derive(Copy) priv enum AdapterText { Name, DriverVersion, DriverDate }
+
+// Keeps the three C string-returning calls in one place.
+priv fn adapter_text(index: i32, kind: AdapterText) -> Option<str> needs { inspector.platform.GpuNative } {
+    let buf: [u8; 256] = [0u8; 256]
+    let n = match kind {
+        .Name => inspector.platform.GpuNative.adapter_name(index, buf, 256u32),
+        .DriverVersion => inspector.platform.GpuNative.driver_version(index, buf, 256u32),
+        .DriverDate => inspector.platform.GpuNative.driver_date(index, buf, 256u32),
+    }
+    if n <= 0i32 {
+        return Option.None
+    }
+    let len = n.to_u64()
+    if len > 256u64 {
+        return Option.None
+    }
+    let parsed: Option<str> = try {
+        Option.Some(std.text.from_utf8_slice(buf[0..len])?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+    match parsed {
+        .Some(text) => {
+            let trimmed = text.trim()
+            if trimmed.is_empty() {
+                Option.None
+            } else {
+                Option.Some(trimmed)
+            }
+        },
+        .None => Option.None,
+    }
+}
+
+/// Samples utilization, VRAM usage, temperature, and fan speed for one adapter.
+/// Every unavailable sensor stays `None`.
+pub fn gpu_sensors(index: i32) -> GpuSensors needs { inspector.platform.GpuNative } {
+    let utilization: f64 = 0.0
+    let has_utilization = inspector.platform.GpuNative.utilization(index, mut utilization) != 0i32
+    let memory_used: u64 = 0u64
+    let has_memory = inspector.platform.GpuNative.memory_usage(index, mut memory_used) != 0i32
+    let temperature: f64 = 0.0
+    let has_temperature = inspector.platform.GpuNative.temperature(index, mut temperature) != 0i32
+    let fan: u32 = 0u32
+    let has_fan = inspector.platform.GpuNative.fan(index, mut fan) != 0i32
+    GpuSensors {
+        utilization_percent: if has_utilization { Option.Some(utilization) } else { Option.None },
+        memory_used_bytes: if has_memory { Option.Some(memory_used) } else { Option.None },
+        temperature_c: if has_temperature { Option.Some(temperature) } else { Option.None },
+        fan_percent: if has_fan { Option.Some(fan) } else { Option.None },
+    }
+}
+
+/// Computes free dedicated VRAM from total and measured usage; `None` when usage is unavailable.
+pub fn available_video_memory_bytes(total_bytes: u64, used_bytes: Option<u64>) -> Option<u64> {
+    match used_bytes {
+        .Some(used) => {
+            if used <= total_bytes {
+                Option.Some(total_bytes - used)
+            } else {
+                Option.Some(0u64)
+            }
+        },
+        .None => Option.None,
+    }
+}
+
+
+

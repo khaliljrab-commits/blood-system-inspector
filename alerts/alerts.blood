@@ -1,0 +1,379 @@
+/// Sustained-threshold alert engine: conditions must hold for several seconds
+/// before an alert is raised, so one-off spikes do not notify the user.
+/// Thresholds, durations, and per-rule enable switches live in `inspector.settings.AlertPreferences`.
+namespace inspector.alerts
+
+@derive(Copy, Eq)
+pub enum AlertKind {
+    HighCpu,
+    HighMemory,
+    CpuTemperature,
+    LowDiskSpace,
+    LowBattery,
+}
+
+pub fn AlertKind.label(kind: AlertKind) -> str {
+    match kind {
+        .HighCpu => "CPU",
+        .HighMemory => "Memory",
+        .CpuTemperature => "CPU temp",
+        .LowDiskSpace => "Disk",
+        .LowBattery => "Battery",
+    }
+}
+
+pub struct ActiveAlert {
+    pub key: str
+    pub kind: AlertKind
+    pub severity: inspector.diagnostics.Severity
+    pub title: str
+    pub detail: str
+}
+
+pub struct AlertRecord {
+    pub key: str
+    pub kind: AlertKind
+    pub severity: inspector.diagnostics.Severity
+    pub title: str
+    pub detail: str
+    pub uptime_ms: u64
+}
+
+priv struct BreachState {
+    key: str
+    seconds: f64
+    raised: bool
+}
+
+priv struct Candidate {
+    key: str
+    kind: AlertKind
+    breached: bool
+    sustain_seconds: f64
+    severity: inspector.diagnostics.Severity
+    title: str
+    detail: str
+}
+
+/// Tracks how long each alert condition has been continuously active.
+pub struct AlertEngine {
+    priv states: Vec<BreachState>
+    pub active: Vec<ActiveAlert>
+    pub history: Vec<AlertRecord>
+    pub raised_total: u64
+}
+
+pub fn AlertEngine.new() -> AlertEngine {
+    AlertEngine {
+        states: Vec.with_capacity<BreachState>(8u64),
+        active: Vec.with_capacity<ActiveAlert>(6u64),
+        history: Vec.with_capacity<AlertRecord>(16u64),
+        raised_total: 0u64,
+    }
+}
+
+/// Clears active conditions without touching history (used when alerts are paused or snoozed).
+pub fn AlertEngine.reset(mut engine: AlertEngine) {
+    engine.states = Vec.with_capacity<BreachState>(8u64)
+    engine.active = Vec.with_capacity<ActiveAlert>(6u64)
+}
+
+pub fn AlertEngine.clear_history(mut engine: AlertEngine) {
+    engine.history = Vec.with_capacity<AlertRecord>(16u64)
+}
+
+priv fn one_decimal(value: f64) -> str {
+    let tenths = ((value * 10.0) + 0.5).to_u64()
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction}"
+}
+
+priv fn percent_text(value: f64) -> str {
+    let number = one_decimal(value)
+    "${number}%"
+}
+
+priv fn gib_text(bytes: u64) -> str {
+    let tenths = (bytes * 10u64) / 1073741824u64
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction} GiB"
+}
+
+priv fn level_relative(value: f64, threshold: f64, high_offset: f64, critical_offset: f64) -> inspector.diagnostics.Severity {
+    if value >= threshold + critical_offset {
+        .Critical
+    } else if value >= threshold + high_offset {
+        .High
+    } else {
+        .Medium
+    }
+}
+
+/// Collects alert conditions that are currently breached using the configured rules.
+priv fn build_candidates(snapshot: inspector.monitor.SystemSnapshot, prefs: inspector.settings.AlertPreferences, mut out: Vec<Candidate>) {
+    if prefs.cpu.enabled {
+        match snapshot.cpu.usage_percent {
+            .Some(cpu) => {
+                let threshold = prefs.cpu.threshold.to_f64()
+                if cpu >= threshold {
+                    let text = percent_text(cpu)
+                    let secs = std.text.show(prefs.cpu.seconds)
+                    out.push(Candidate {
+                        key: "cpu",
+                        kind: .HighCpu,
+                        breached: true,
+                        sustain_seconds: prefs.cpu.seconds.to_f64(),
+                        severity: level_relative(cpu, threshold, 7.0, 12.0),
+                        title: "CPU usage is high",
+                        detail: "${text} for at least ${secs} s",
+                    })
+                }
+            },
+            .None => {},
+        }
+    }
+    if prefs.memory.enabled {
+        match snapshot.memory {
+            .Some(memory) => {
+                let threshold = prefs.memory.threshold.to_f64()
+                if memory.usage_percent >= threshold {
+                    let text = percent_text(memory.usage_percent)
+                    let secs = std.text.show(prefs.memory.seconds)
+                    out.push(Candidate {
+                        key: "memory",
+                        kind: .HighMemory,
+                        breached: true,
+                        sustain_seconds: prefs.memory.seconds.to_f64(),
+                        severity: level_relative(memory.usage_percent, threshold, 7.0, 12.0),
+                        title: "Memory usage is high",
+                        detail: "${text} for at least ${secs} s",
+                    })
+                }
+            },
+            .None => {},
+        }
+    }
+    if prefs.temperature.enabled {
+        match snapshot.cpu.temperature_c {
+            .Some(temp) => {
+                let threshold = prefs.temperature.threshold.to_f64()
+                if temp >= threshold {
+                    let text = one_decimal(temp)
+                    let secs = std.text.show(prefs.temperature.seconds)
+                    out.push(Candidate {
+                        key: "cpu-temp",
+                        kind: .CpuTemperature,
+                        breached: true,
+                        sustain_seconds: prefs.temperature.seconds.to_f64(),
+                        severity: level_relative(temp, threshold, 5.0, 10.0),
+                        title: "CPU thermal zone is hot",
+                        detail: "${text} C for at least ${secs} s (ACPI zone)",
+                    })
+                }
+            },
+            .None => {},
+        }
+    }
+    if prefs.disk.enabled {
+        let threshold = prefs.disk.threshold.to_f64()
+        for drive in snapshot.drives {
+            let used = match drive.usage_percent {
+                .Some(value) => value,
+                .None => 0.0,
+            }
+            let status_breach = drive.space_status == .Low || drive.space_status == .Critical
+            let usage_breach = drive.usage_percent is .Some(_) && used >= threshold
+            if status_breach || usage_breach {
+                let root = drive.root
+                let secs = std.text.show(prefs.disk.seconds)
+                let usage_part: str = match drive.usage_percent {
+                    .Some(_) => {
+                        let pct = percent_text(used)
+                        " (${pct} used)"
+                    },
+                    .None => "",
+                }
+                let space_text: str = match drive.available_bytes {
+                    .Some(free) => {
+                        let free_text = gib_text(free)
+                        "${free_text} free"
+                    },
+                    .None => "low space",
+                }
+                let severity: inspector.diagnostics.Severity = if drive.space_status == .Critical || used >= threshold + 5.0 {
+                    .Critical
+                } else {
+                    .Medium
+                }
+                out.push(Candidate {
+                    key: "disk:${root}",
+                    kind: .LowDiskSpace,
+                    breached: true,
+                    sustain_seconds: prefs.disk.seconds.to_f64(),
+                    severity,
+                    title: "Low disk space on ${root}",
+                    detail: "${space_text}${usage_part} for at least ${secs} s",
+                })
+            }
+        }
+    }
+    if prefs.battery.enabled {
+        match snapshot.power {
+            .Some(power) => {
+                let low = power.battery_present && power.ac_online is .Some(false) && power.battery_percent is .Some(_)
+                if low {
+                    match power.battery_percent {
+                        .Some(percent) => {
+                            let pct = percent.to_u32()
+                            if pct <= prefs.battery.threshold {
+                                let number = std.text.show(percent)
+                                let secs = std.text.show(prefs.battery.seconds)
+                                let severity: inspector.diagnostics.Severity = if pct <= prefs.battery.threshold / 2u32 {
+                                    .Critical
+                                } else {
+                                    .High
+                                }
+                                out.push(Candidate {
+                                    key: "battery",
+                                    kind: .LowBattery,
+                                    breached: true,
+                                    sustain_seconds: prefs.battery.seconds.to_f64(),
+                                    severity,
+                                    title: "Battery is low",
+                                    detail: "${number}% remaining on battery for at least ${secs} s",
+                                })
+                            }
+                        },
+                        .None => {},
+                    }
+                }
+            },
+            .None => {},
+        }
+    }
+}
+
+/// Advances the sustained timers with one snapshot and returns alerts raised on this tick.
+pub fn AlertEngine.evaluate(
+    mut engine: AlertEngine,
+    snapshot: inspector.monitor.SystemSnapshot,
+    prefs: inspector.settings.AlertPreferences,
+) -> Vec<AlertRecord> {
+    let candidates = Vec.with_capacity<Candidate>(8u64)
+    build_candidates(snapshot, prefs, mut candidates)
+    let raised = Vec.with_capacity<AlertRecord>(4u64)
+    let elapsed_seconds = snapshot.elapsed_ms.to_f64() / 1000.0
+    let delta: f64 = if elapsed_seconds > 5.0 {
+        5.0
+    } else if elapsed_seconds > 0.0 {
+        elapsed_seconds
+    } else {
+        0.0
+    }
+    let next_states = Vec.with_capacity<BreachState>(8u64)
+    let next_active = Vec.with_capacity<ActiveAlert>(6u64)
+
+    for cand in candidates {
+        let prev_seconds = 0.0
+        let was_raised = false
+        for state in engine.states {
+            if state.key == cand.key {
+                prev_seconds = state.seconds
+                was_raised = state.raised
+            }
+        }
+        let total = prev_seconds + delta
+        let is_raised = was_raised || total >= cand.sustain_seconds
+        next_states.push(BreachState { key: cand.key.clone(), seconds: total, raised: is_raised })
+        if is_raised {
+            next_active.push(ActiveAlert {
+                key: cand.key.clone(),
+                kind: cand.kind,
+                severity: cand.severity,
+                title: cand.title.clone(),
+                detail: cand.detail.clone(),
+            })
+            if !was_raised {
+                engine.history.push(AlertRecord {
+                    key: cand.key.clone(),
+                    kind: cand.kind,
+                    severity: cand.severity,
+                    title: cand.title.clone(),
+                    detail: cand.detail.clone(),
+                    uptime_ms: snapshot.timestamp_ms,
+                })
+                raised.push(AlertRecord {
+                    key: cand.key.clone(),
+                    kind: cand.kind,
+                    severity: cand.severity,
+                    title: cand.title.clone(),
+                    detail: cand.detail.clone(),
+                    uptime_ms: snapshot.timestamp_ms,
+                })
+                engine.raised_total += 1u64
+            }
+        }
+    }
+    engine.states = next_states
+    engine.active = next_active
+    if engine.history.len() > 30u64 {
+        let start = engine.history.len() - 30u64
+        let kept = Vec.with_capacity<AlertRecord>(30u64)
+        for i in start..engine.history.len() {
+            let rec = engine.history[i]
+            kept.push(AlertRecord {
+                key: rec.key.clone(),
+                kind: rec.kind,
+                severity: rec.severity,
+                title: rec.title.clone(),
+                detail: rec.detail.clone(),
+                uptime_ms: rec.uptime_ms,
+            })
+        }
+        engine.history = kept
+    }
+    raised
+}
+
+/// One-line notification body summarising the alerts raised in a single tick.
+pub fn notification_summary(raised: [AlertRecord]) -> str {
+    if raised.len() == 0u64 {
+        return ""
+    }
+    let first = raised[0]
+    let title = first.title
+    let detail = first.detail
+    if raised.len() == 1u64 {
+        "${title}: ${detail}"
+    } else {
+        let extra = raised.len() - 1u64
+        "${title}: ${detail} (+${extra} more)"
+    }
+}
+
+/// Sends a best-effort Windows tray balloon; returns true when Windows accepts it.
+pub fn send_desktop_alert(title: str, body: str, severity: inspector.diagnostics.Severity) -> bool needs { inspector.platform.ShellNative } {
+    let code: i32 = match severity {
+        .Low => 0i32,
+        .Medium => 1i32,
+        .High => 2i32,
+        .Critical => 2i32,
+    }
+    let accepted = false
+    provide { std.mem.Arena } {
+        let notified: Option<bool> = try {
+            let title_c = std.ffi.CStr.from_str(title)?
+            let body_c = std.ffi.CStr.from_str(body)?
+            Option.Some(inspector.platform.ShellNative.notify(title_c, body_c, code) != 0i32)
+        } catch {
+            std.Malformed { .. } => Option.None,
+        }
+        match notified {
+            .Some(value) => accepted = value,
+            .None => {},
+        }
+    }
+    accepted
+}

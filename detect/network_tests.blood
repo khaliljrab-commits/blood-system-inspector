@@ -1,0 +1,36 @@
+namespace inspector.detect
+
+test "network kind mapping and rate calculation" {
+    assert network_kind_from_type(6u32) == .Ethernet
+    assert network_kind_from_type(71u32) == .Wifi
+    assert network_kind_from_type(23u32) == .Ppp
+    assert network_kind_from_type(131u32) == .Tunnel
+    assert network_kind_from_type(0u32) == .Unknown
+    assert network_kind_from_type(999u32) == .Other
+    match network_rate_between(1000u64, 2000u64, 5000u64, 6000u64, 2.0) {
+        .Some(rates) => {
+            assert rates.download_bps == 2000.0
+            assert rates.upload_bps == 2000.0
+        },
+        .None => assert false,
+    }
+    assert network_rate_between(100u64, 100u64, 50u64, 100u64, 1.0).is_none()
+    assert network_rate_between(100u64, 100u64, 200u64, 200u64, 0.0).is_none()
+}
+
+test "real network adapters" {
+    provide { inspector.platform.NetworkNative } {
+        match network_adapters() {
+            .Some(adapters) => {
+                for adapter in adapters {
+                    assert !adapter.name.is_empty()
+                    assert adapter.link_speed_bps <= 1000000000000u64
+                    if adapter.mac is .Some(mac) {
+                        assert mac.len() >= 11u64
+                    }
+                }
+            },
+            .None => assert false,
+        }
+    }
+}

@@ -1,0 +1,482 @@
+/// Pure diagnostics engine over a completed SystemSnapshot.
+namespace inspector.diagnostics
+
+priv fn one_decimal(value: f64) -> str {
+    let tenths = ((value * 10.0) + 0.5).to_u64()
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction}"
+}
+
+priv fn gib_text(bytes: u64) -> str {
+    let tenths = (bytes * 10u64) / 1073741824u64
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction} GiB"
+}
+
+priv fn parse_component(text: str, start: u64, end: u64) -> Option<i64> {
+    if end <= start {
+        return Option.None
+    }
+    let value: i64 = 0i64
+    for i in start..end {
+        let b = text.byte(i)
+        if b < '0' || b > '9' {
+            return Option.None
+        }
+        value = value * 10i64 + (b - 48u8).to_i64()
+    }
+    Option.Some(value)
+}
+
+priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2i64 { year - 1i64 } else { year }
+    let era = if y >= 0i64 { y } else { y - 399i64 } / 400i64
+    let yoe = y - era * 400i64
+    let mp = if month > 2i64 { month - 3i64 } else { month + 9i64 }
+    let doy = (153i64 * mp + 2i64) / 5i64 + day - 1i64
+    let doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146097i64 + doe - 719468i64
+}
+
+/// Parses the Windows display-driver registry date format `M-D-YYYY` into days since Unix epoch.
+priv fn parse_driver_date(date: str) -> Option<i64> {
+    let n = date.len
+    if n == 0u64 {
+        return Option.None
+    }
+    let first_sep: u64 = 0u64
+    let second_sep: u64 = 0u64
+    let sep_count: u64 = 0u64
+    for i in 0..n {
+        if date.byte(i) == '-' {
+            if sep_count == 0u64 {
+                first_sep = i
+            } else if sep_count == 1u64 {
+                second_sep = i
+            }
+            sep_count += 1u64
+        }
+    }
+    if sep_count != 2u64 {
+        return Option.None
+    }
+    let month = parse_component(date, 0u64, first_sep)?
+    let day = parse_component(date, first_sep + 1u64, second_sep)?
+    let year = parse_component(date, second_sep + 1u64, n)?
+    if month < 1i64 || month > 12i64 || day < 1i64 || day > 31i64 || year < 1900i64 || year > 2200i64 {
+        return Option.None
+    }
+    Option.Some(days_from_civil(year, month, day))
+}
+
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn contains_ascii_ci(haystack: str, needle: str) -> bool {
+    if needle.len == 0u64 {
+        return true
+    }
+    if needle.len > haystack.len {
+        return false
+    }
+    let limit = haystack.len - needle.len
+    for start in 0u64..(limit + 1u64) {
+        let matched = for k in 0u64..needle.len {
+            if ascii_lower(haystack.byte(start + k)) != ascii_lower(needle.byte(k)) {
+                break false
+            }
+        } else { true }
+        if matched {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_temp_or_download_path(path: str) -> bool {
+    contains_ascii_ci(path, "\\temp\\")
+        || contains_ascii_ci(path, "\\downloads\\")
+}
+
+priv fn is_standard_install_path(path: str) -> bool {
+    contains_ascii_ci(path, ":\\windows\\")
+        || contains_ascii_ci(path, ":\\program files\\")
+        || contains_ascii_ci(path, ":\\program files (x86)\\")
+}
+
+priv fn cpu_severity(percent: f64, thresholds: DiagnosticThresholds) -> Option<Severity> {
+    if percent >= thresholds.cpu_critical {
+        Option.Some(.Critical)
+    } else if percent >= thresholds.cpu_high {
+        Option.Some(.High)
+    } else if percent >= thresholds.cpu_medium {
+        Option.Some(.Medium)
+    } else if percent >= thresholds.cpu_low {
+        Option.Some(.Low)
+    } else {
+        Option.None
+    }
+}
+
+priv fn memory_severity(percent: f64, thresholds: DiagnosticThresholds) -> Option<Severity> {
+    if percent >= thresholds.memory_critical {
+        Option.Some(.Critical)
+    } else if percent >= thresholds.memory_high {
+        Option.Some(.High)
+    } else if percent >= thresholds.memory_medium {
+        Option.Some(.Medium)
+    } else if percent >= thresholds.memory_low {
+        Option.Some(.Low)
+    } else {
+        Option.None
+    }
+}
+
+priv fn add_high_cpu(snapshot: inspector.monitor.SystemSnapshot, thresholds: DiagnosticThresholds, mut out: Vec<DiagnosticFinding>) {
+    match snapshot.cpu.usage_percent {
+        .Some(percent) => match cpu_severity(percent, thresholds) {
+            .Some(severity) => {
+                let percent_text = one_decimal(percent)
+                out.push(DiagnosticFinding {
+                    category: .HighCpu,
+                    severity,
+                    title: "High CPU usage",
+                    explanation: "CPU usage is ${percent_text}%.",
+                    recommendation: "Find the busiest processes on the Processes page, close unused applications, and check for runaway background tasks.",
+                })
+            },
+            .None => {},
+        },
+        .None => {},
+    }
+}
+
+priv fn add_high_memory(snapshot: inspector.monitor.SystemSnapshot, thresholds: DiagnosticThresholds, mut out: Vec<DiagnosticFinding>) {
+    match snapshot.memory {
+        .Some(memory) => match memory_severity(memory.usage_percent, thresholds) {
+            .Some(severity) => {
+                let percent_text = one_decimal(memory.usage_percent)
+                let used_text = gib_text(memory.used_bytes)
+                let total_text = gib_text(memory.total_bytes)
+                out.push(DiagnosticFinding {
+                    category: .HighMemory,
+                    severity,
+                    title: "High memory usage",
+                    explanation: "Memory usage is ${percent_text}% (${used_text} of ${total_text} used).",
+                    recommendation: "Review the memory-heavy processes, close unused applications or browser tabs, and consider adding RAM if this is routine.",
+                })
+            },
+            .None => {},
+        },
+        .None => {},
+    }
+}
+
+priv fn add_overheating(snapshot: inspector.monitor.SystemSnapshot, thresholds: DiagnosticThresholds, mut out: Vec<DiagnosticFinding>) {
+    match snapshot.cpu.temperature_c {
+        .Some(temp) => {
+            let severity: Option<Severity> = if temp >= thresholds.cpu_temp_critical_c {
+                Option.Some(.Critical)
+            } else if temp >= thresholds.cpu_temp_high_c {
+                Option.Some(.High)
+            } else if temp >= thresholds.cpu_temp_medium_c {
+                Option.Some(.Medium)
+            } else {
+                Option.None
+            }
+            match severity {
+                .Some(level) => {
+                    let temp_text = one_decimal(temp)
+                    out.push(DiagnosticFinding {
+                        category: .Overheating,
+                        severity: level,
+                        title: "CPU thermal zone is hot",
+                        explanation: "The CPU ACPI thermal zone is reading ${temp_text} C (best-effort zone reading, not a die sensor).",
+                        recommendation: "Close demanding applications, check that cooling vents and fans are clear, and let the system cool before heavy workloads.",
+                    })
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    for gpu in snapshot.gpus {
+        match gpu.temperature_c {
+            .Some(temp) => {
+                let severity: Option<Severity> = if temp >= thresholds.gpu_temp_critical_c {
+                    Option.Some(.Critical)
+                } else if temp >= thresholds.gpu_temp_high_c {
+                    Option.Some(.High)
+                } else if temp >= thresholds.gpu_temp_medium_c {
+                    Option.Some(.Medium)
+                } else {
+                    Option.None
+                }
+                match severity {
+                    .Some(level) => {
+                        let temp_text = one_decimal(temp)
+                        out.push(DiagnosticFinding {
+                            category: .Overheating,
+                            severity: level,
+                            title: "GPU temperature is high",
+                            explanation: "GPU ${gpu.name} is at ${temp_text} C.",
+                            recommendation: "Reduce GPU load, improve airflow or clean cooling vents, and check that fans are working.",
+                        })
+                    },
+                    .None => {},
+                }
+            },
+            .None => {},
+        }
+    }
+    for drive in snapshot.drives {
+        match drive.health {
+            .Some(health) => match health.temperature_c {
+                .Some(temp) => {
+                    let severity: Option<Severity> = if temp >= thresholds.drive_temp_critical_c {
+                        Option.Some(.Critical)
+                    } else if temp >= thresholds.drive_temp_high_c {
+                        Option.Some(.High)
+                    } else if temp >= thresholds.drive_temp_medium_c {
+                        Option.Some(.Medium)
+                    } else {
+                        Option.None
+                    }
+                    match severity {
+                        .Some(level) => {
+                            let temp_text = one_decimal(temp)
+                            out.push(DiagnosticFinding {
+                                category: .Overheating,
+                                severity: level,
+                                title: "Storage device temperature is high",
+                                explanation: "Drive ${drive.root} is at ${temp_text} C.",
+                                recommendation: "Improve case airflow, avoid enclosing the drive, and check drive cooling or workload.",
+                            })
+                        },
+                        .None => {},
+                    }
+                },
+                .None => {},
+            },
+            .None => {},
+        }
+    }
+}
+
+priv fn process_resource_heavy(process: inspector.detect.ProcessInfo, thresholds: DiagnosticThresholds) -> bool {
+    let heavy = false
+    match process.cpu_percent {
+        .Some(cpu) => if cpu >= thresholds.unusual_cpu_percent { heavy = true },
+        .None => {},
+    }
+    match process.memory_percent {
+        .Some(memory) => if memory >= thresholds.unusual_memory_percent { heavy = true },
+        .None => {},
+    }
+    heavy
+}
+
+priv fn ascii_eq_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if ascii_lower(a.byte(i)) != ascii_lower(b.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns true when `name` matches a comma-separated ignore entry (ASCII case-insensitive).
+pub fn process_name_matches_ignore(name: str, ignored: str) -> bool {
+    for entry in ignored.split(",") {
+        let candidate = entry.trim()
+        if !candidate.is_empty() && ascii_eq_ci(name, candidate) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn add_unusual_processes(snapshot: inspector.monitor.SystemSnapshot, thresholds: DiagnosticThresholds, ignored_processes: str, mut out: Vec<DiagnosticFinding>) {
+    for process in snapshot.processes {
+        if !process_name_matches_ignore(process.name, ignored_processes) {
+            match process.path {
+                .Some(path) => {
+                    let heavy = process_resource_heavy(process, thresholds)
+                    let temp_location = is_temp_or_download_path(path)
+                    let untrusted_location = temp_location || !is_standard_install_path(path)
+                    if untrusted_location && (temp_location || heavy) {
+                        let severity: Severity = if heavy { .Medium } else { .Low }
+                        let title = if temp_location { "Process running from a temporary or download location" } else { "Unusual background process" }
+                        let recommendation = "Verify this executable's publisher and origin. If you did not start it, scan the system for malware and end the process only after confirming it is not needed."
+                        out.push(DiagnosticFinding {
+                            category: .UnusualProcess,
+                            severity,
+                            title,
+                            explanation: "Process ${process.name} (PID ${process.pid}) is running from ${path}.",
+                            recommendation,
+                            process_name: Option.Some(process.name.clone()),
+                        })
+                    }
+                },
+                .None => {},
+            }
+        }
+    }
+}
+
+priv fn add_low_disk_space(snapshot: inspector.monitor.SystemSnapshot, mut out: Vec<DiagnosticFinding>) {
+    for drive in snapshot.drives {
+        let severity: Option<Severity> = match drive.space_status {
+            .Critical => Option.Some(.Critical),
+            .Low => Option.Some(.Medium),
+            .Ok => Option.None,
+            .Unknown => Option.None,
+        }
+        match severity {
+            .Some(level) => {
+                let free_text = match drive.available_bytes {
+                    .Some(bytes) => gib_text(bytes),
+                    .None => "an unknown amount of space",
+                }
+                let percent_text = match drive.usage_percent {
+                    .Some(usage) => {
+                        let free_percent = 100.0 - usage
+                        " (${one_decimal(free_percent)}% free)"
+                    },
+                    .None => "",
+                }
+                let title = if level == .Critical { "Critically low disk space" } else { "Low disk space" }
+                out.push(DiagnosticFinding {
+                    category: .LowDiskSpace,
+                    severity: level,
+                    title,
+                    explanation: "Drive ${drive.root} has ${free_text} available${percent_text}.",
+                    recommendation: "Free space by removing temporary files, emptying the Recycle Bin, uninstalling unused applications, or moving large files to another drive.",
+                })
+            },
+            .None => {},
+        }
+    }
+}
+
+priv fn add_outdated_drivers(snapshot: inspector.monitor.SystemSnapshot, now_unix_seconds: i64, thresholds: DiagnosticThresholds, mut out: Vec<DiagnosticFinding>) {
+    let now_days = now_unix_seconds / 86400i64
+    for gpu in snapshot.gpus {
+        match gpu.driver_date {
+            .Some(date) => match parse_driver_date(date) {
+                .Some(driver_days) => {
+                    let age_days = now_days - driver_days
+                    let severity: Option<Severity> = if age_days > thresholds.driver_high_days {
+                        Option.Some(.High)
+                    } else if age_days > thresholds.driver_medium_days {
+                        Option.Some(.Medium)
+                    } else if age_days > thresholds.driver_low_days {
+                        Option.Some(.Low)
+                    } else {
+                        Option.None
+                    }
+                    match severity {
+                        .Some(level) => {
+                            let version_text = match gpu.driver_version {
+                                .Some(version) => " (version ${version})",
+                                .None => "",
+                            }
+                            let years_text = one_decimal(age_days.to_f64() / 365.25)
+                            out.push(DiagnosticFinding {
+                                category: .OutdatedDriver,
+                                severity: level,
+                                title: "GPU driver may be outdated",
+                                explanation: "GPU ${gpu.name} driver date is ${date}${version_text}, about ${years_text} years old.",
+                                recommendation: "Check Windows Update and the GPU manufacturer's support site for a newer driver.",
+                            })
+                        },
+                        .None => {},
+                    }
+                },
+                .None => {},
+            },
+            .None => {},
+        }
+    }
+}
+
+priv fn add_battery_health(snapshot: inspector.monitor.SystemSnapshot, mut out: Vec<DiagnosticFinding>) {
+    match snapshot.power {
+        .Some(power) => {
+            if power.battery_present {
+                match power.health_percent {
+                    .Some(health) => {
+                        let level: Option<Severity> = if health < 60.0 {
+                            Option.Some(.High)
+                        } else if health < 80.0 {
+                            Option.Some(.Medium)
+                        } else {
+                            Option.None
+                        }
+                        match level {
+                            .Some(severity) => {
+                                let health_text = one_decimal(health)
+                                let capacity_text = match power.full_charge_capacity_mwh {
+                                    .Some(full) => match power.design_capacity_mwh {
+                                        .Some(design) => " Full charge capacity is ${full} mWh of ${design} mWh design.",
+                                        .None => "",
+                                    },
+                                    .None => "",
+                                }
+                                let cycles_text = match power.cycle_count {
+                                    .Some(cycles) => " Cycle count: ${cycles}.",
+                                    .None => "",
+                                }
+                                out.push(DiagnosticFinding {
+                                    category: .BatteryHealth,
+                                    severity,
+                                    title: "Battery health has degraded",
+                                    explanation: "Battery health is about ${health_text}% of its design capacity.${capacity_text}${cycles_text}",
+                                    recommendation: "If runtime is noticeably short, consider calibrating or replacing the battery. Keep the laptop cool while charging and avoid leaving it at 100% on AC for long periods.",
+                                })
+                            },
+                            .None => {},
+                        }
+                    },
+                    .None => {},
+                }
+            }
+        },
+        .None => {},
+    }
+}
+
+/// Runs all diagnostic rules and returns findings sorted by severity (highest first).
+pub fn diagnose(snapshot: inspector.monitor.SystemSnapshot, now_unix_seconds: i64, thresholds: DiagnosticThresholds) -> DiagnosticReport {
+    diagnose_with_ignores(snapshot, now_unix_seconds, thresholds, "")
+}
+
+/// Like `diagnose`, but unusual-process findings are skipped for ignored process names.
+pub fn diagnose_with_ignores(snapshot: inspector.monitor.SystemSnapshot, now_unix_seconds: i64, thresholds: DiagnosticThresholds, ignored_processes: str) -> DiagnosticReport {
+    let findings = Vec.with_capacity<DiagnosticFinding>(8u64)
+    add_high_cpu(snapshot, thresholds, mut findings)
+    add_high_memory(snapshot, thresholds, mut findings)
+    add_overheating(snapshot, thresholds, mut findings)
+    add_battery_health(snapshot, mut findings)
+    add_unusual_processes(snapshot, thresholds, ignored_processes, mut findings)
+    add_low_disk_space(snapshot, mut findings)
+    add_outdated_drivers(snapshot, now_unix_seconds, thresholds, mut findings)
+    findings.sort_by(|a: DiagnosticFinding, b: DiagnosticFinding| -> std.Ordering {
+        let ar = a.severity.rank()
+        let br = b.severity.rank()
+        if ar > br {
+            std.Ordering.Less
+        } else if ar < br {
+            std.Ordering.Greater
+        } else {
+            a.title.cmp(b.title)
+        }
+    })
+    DiagnosticReport { generated_at_unix: now_unix_seconds, findings }
+}

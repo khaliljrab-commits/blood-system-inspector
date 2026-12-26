@@ -1,0 +1,1519 @@
+namespace inspector.app
+
+priv fn opt_text(value: Option<str>) -> str {
+    match value {
+        .Some(text) => text.clone(),
+        .None => "Unavailable",
+    }
+}
+
+priv fn opt_percent(value: Option<f64>) -> str {
+    match value {
+        .Some(percent) => fmt_percent(percent),
+        .None => "Unavailable",
+    }
+}
+
+priv fn short_percent(value: Option<f64>) -> str {
+    match value {
+        .Some(percent) => fmt_percent(percent),
+        .None => "n/a",
+    }
+}
+
+priv fn opt_gib(value: Option<u64>) -> str {
+    match value {
+        .Some(bytes) => fmt_gib(bytes),
+        .None => "Unavailable",
+    }
+}
+
+priv fn opt_mib(value: Option<u64>) -> str {
+    match value {
+        .Some(bytes) => fmt_mib(bytes),
+        .None => "Unavailable",
+    }
+}
+
+priv fn short_mib(value: Option<u64>) -> str {
+    match value {
+        .Some(bytes) => fmt_mib(bytes),
+        .None => "n/a",
+    }
+}
+
+priv fn opt_temp(value: Option<f64>) -> str {
+    match value {
+        .Some(temp) => {
+            let text = fmt_one_decimal(temp)
+            "${text} C"
+        },
+        .None => "Unavailable",
+    }
+}
+
+priv fn opt_fan(value: Option<u32>) -> str {
+    match value {
+        .Some(percent) => "${percent}%",
+        .None => "Unavailable",
+    }
+}
+
+priv fn opt_rate(value: Option<f64>) -> str {
+    match value {
+        .Some(rate) => fmt_rate_mibs(rate),
+        .None => "Unavailable",
+    }
+}
+
+priv fn opt_disk_number(value: Option<u32>) -> str {
+    match value {
+        .Some(number) => std.text.show(number),
+        .None => "Unavailable",
+    }
+}
+
+priv fn drive_activity_text(read_rate: Option<f64>, write_rate: Option<f64>) -> str {
+    match read_rate {
+        .Some(read) => match write_rate {
+            .Some(write) => {
+                let r = fmt_rate_mibs(read)
+                let w = fmt_rate_mibs(write)
+                "read ${r}, write ${w}"
+            },
+            .None => {
+                let r = fmt_rate_mibs(read)
+                "read ${r}"
+            },
+        },
+        .None => "Unavailable",
+    }
+}
+
+priv fn health_detail(health: inspector.detect.DriveHealth) -> str {
+    let out = std.text.with_capacity(160u64)
+    out.push(health.status.label())
+    out.push(" (")
+    out.push(health.source.label())
+    out.push(")")
+    if health.temperature_c is .Some(temp) {
+        out.push(", temperature ")
+        out.push(fmt_one_decimal(temp))
+        out.push(" C")
+    }
+    if health.wear_percent is .Some(wear) {
+        out.push(", wear ")
+        out.push(std.text.show(wear))
+        out.push("%")
+    }
+    if health.available_spare_percent is .Some(spare) {
+        out.push(", spare ")
+        out.push(std.text.show(spare))
+        out.push("%")
+    }
+    if health.power_on_hours is .Some(hours) {
+        out.push(", power-on ")
+        out.push(std.text.show(hours))
+        out.push(" h")
+    }
+    if health.media_errors is .Some(errors) {
+        out.push(", media errors ")
+        out.push(std.text.show(errors))
+    }
+    out
+}
+
+priv fn snooze_remaining_label(seconds: u64) -> str {
+    let minutes = seconds / 60u64
+    let secs = seconds % 60u64
+    if minutes > 0u64 {
+        "${minutes}m ${secs}s"
+    } else {
+        "${secs}s"
+    }
+}
+
+priv fn draw_gpu_card(mut v: ui.View<Msg>, key: str, gpu: inspector.monitor.GpuReading, p: Palette) {
+    let card_st = card_style(mut v, p)
+    let title_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(p.muted) })
+    let name = gpu.name
+    let vendor = gpu.vendor.label()
+    let util_text = opt_percent(gpu.utilization_percent)
+    let util_ratio = match gpu.utilization_percent {
+        .Some(value) => Option<f32>.Some(value.to_f32() / 100.0),
+        .None => Option<f32>.None,
+    }
+    let util_color = match gpu.utilization_percent {
+        .Some(value) => metric_color(p, value),
+        .None => p.muted,
+    }
+    let dedicated = fmt_gib(gpu.dedicated_video_memory_bytes)
+    let shared = fmt_gib(gpu.shared_system_memory_bytes)
+    let used = opt_gib(gpu.memory_used_bytes)
+    let available = opt_gib(gpu.available_memory_bytes)
+    let temp = opt_temp(gpu.temperature_c)
+    let fan = opt_fan(gpu.fan_percent)
+    let version = opt_text(gpu.driver_version)
+    let date = opt_text(gpu.driver_date)
+    v.col(key, ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.row("gpu-head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
+            v.text("name", name, title_st)
+            v.text("vendor", vendor, sub_st)
+        }
+        v.row("gpu-util-row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("util-label", "Utilization", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.muted) }))
+            v.text("util-value", util_text, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(p.text) }))
+        }
+        if util_ratio is .Some(ratio) {
+            progress_segments(mut v, "gpu-bar", ratio, util_color, p)
+        }
+        info_row(mut v, "gpu-vram", "Dedicated VRAM", dedicated, p)
+        info_row(mut v, "gpu-shared", "Shared memory", shared, p)
+        info_row(mut v, "gpu-used", "Memory used", used, p)
+        info_row(mut v, "gpu-avail", "Memory available", available, p)
+        info_row(mut v, "gpu-temp", "Temperature", temp, p)
+        info_row(mut v, "gpu-fan", "Fan speed", fan, p)
+        info_row(mut v, "gpu-ver", "Driver version", version, p)
+        info_row(mut v, "gpu-date", "Driver date", date, p)
+    }
+}
+
+priv fn draw_gpu_page(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    page_header(mut v, s, p)
+    match s.snapshot {
+        .Some(snap) => {
+            if snap.gpus.len() == 0u64 {
+                let card_st = card_style(mut v, p)
+                let body_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(p.muted) })
+                v.col("gpu-empty", ui.Box { style: card_st, w: .Fill, h: .Hug }) { mut v =>
+                    v.text("msg", "No hardware GPU adapters were detected.", body_st)
+                }
+            } else {
+                let primary = primary_gpu_index(snap.gpus)
+                let primary_name = snap.gpus[primary].name
+                let chart_color = match snap.gpus[primary].utilization_percent {
+                    .Some(value) => metric_color(p, value),
+                    .None => p.accent,
+                }
+                chart_card(mut v, "gpu-chart", "GPU load - ${primary_name}", "last 60 samples", s.gpu_history, chart_color, p)
+                trend_chart_card(mut v, "gpu-temp-chart", "GPU temperature - ${primary_name}", "last 60 samples - NVML sensor", s.gpu_temp_history, 110.0f32, "C", p.warning, p)
+                for i in 0..snap.gpus.len() {
+                    let gpu = snap.gpus[i]
+                    draw_gpu_card(mut v, "gpu-card-${i}", gpu, p)
+                }
+            }
+        },
+        .None => draw_collecting(mut v, p),
+    }
+}
+
+priv fn draw_storage_page(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    page_header(mut v, s, p)
+    match s.snapshot {
+        .Some(snap) => {
+            if snap.drives.len() == 0u64 {
+                let card_st = card_style(mut v, p)
+                v.col("storage-empty", ui.Box { style: card_st, w: .Fill, h: .Hug }) { mut v =>
+                    v.text("msg", "No logical drives were detected.", v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(p.muted) }))
+                }
+            }
+            for i in 0..snap.drives.len() {
+                let drive = snap.drives[i]
+                let card_st = card_style(mut v, p)
+                let title_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+                let sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.muted) })
+                let status_color = space_color(p, drive.space_status)
+                let dot_st = v.style(ui.Style { bg: .Some(status_color), radius: 4.0 })
+                let badge_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(status_color) })
+                let root = drive.root
+                let kind = drive.kind.label()
+                let status = drive.space_status.label()
+                let label = opt_text(drive.label)
+                let filesystem = opt_text(drive.filesystem)
+                let total = opt_gib(drive.total_bytes)
+                let used = opt_gib(drive.used_bytes)
+                let available = opt_gib(drive.available_bytes)
+                let usage = opt_percent(drive.usage_percent)
+                let usage_ratio = match drive.usage_percent {
+                    .Some(value) => Option<f32>.Some(value.to_f32() / 100.0),
+                    .None => Option<f32>.None,
+                }
+                let activity = drive_activity_text(drive.read_bytes_per_sec, drive.write_bytes_per_sec)
+                let disk_number = opt_disk_number(drive.physical_disk)
+                let model = opt_text(drive.physical_model)
+                let bus = drive.bus_type.label()
+                let health = match drive.health {
+                    .Some(entry) => health_detail(entry),
+                    .None => "Unavailable",
+                }
+                let meta = "${kind} - ${label} - ${filesystem}"
+                v.col("drive-${i}", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                    v.row("drive-head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
+                        v.col("drive-titles", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                            v.text("root", root, title_st)
+                            v.text("meta", meta, sub_st)
+                        }
+                        v.row("drive-badge", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 7.0 }) { mut v =>
+                            v.rect("dot", ui.Box { style: dot_st, w: .Fixed(8.0), h: .Fixed(8.0) })
+                            v.text("status", status, badge_st)
+                        }
+                    }
+                    if usage_ratio is .Some(ratio) {
+                        progress_segments(mut v, "drive-bar", ratio, status_color, p)
+                    }
+                    info_row(mut v, "drv-total", "Total capacity", total, p)
+                    info_row(mut v, "drv-used", "Used", used, p)
+                    info_row(mut v, "drv-avail", "Available", available, p)
+                    info_row(mut v, "drv-usage", "Usage", usage, p)
+                    info_row(mut v, "drv-io", "Read / write activity", activity, p)
+                    info_row(mut v, "drv-disk", "Physical disk", disk_number, p)
+                    info_row(mut v, "drv-model", "Physical model", model, p)
+                    info_row(mut v, "drv-bus", "Bus type", bus, p)
+                    info_row(mut v, "drv-health", "Health", health, p)
+                }
+            }
+        },
+        .None => draw_collecting(mut v, p),
+    }
+}
+
+priv fn draw_processes_page(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    page_header(mut v, s, p)
+    match s.snapshot {
+        .Some(snap) => {
+            let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.muted) })
+            let has_pending = s.pending_termination is .Some(_)
+            if has_pending {
+                match s.pending_termination {
+                    .Some(pending) => {
+                        let pending_count = pending.pids.len()
+                        let pending_label = pending.label
+                        let body_text: str = if pending_count == 1u64 {
+                            "End ${pending_label}? Unsaved work in that process will be lost."
+                        } else {
+                            let count_text = std.text.show(pending_count)
+                            "End ${count_text} selected processes: ${pending_label}? Unsaved work in those processes will be lost."
+                        }
+                        let confirm_label: str = if pending_count == 1u64 {
+                            "End process"
+                        } else {
+                            let count_text = std.text.show(pending_count)
+                            "End ${count_text} processes"
+                        }
+                        let warn_card = v.style(ui.Style {
+                            bg: .Some(ui.Color.mix_srgb(p.surface, p.critical, 0.10)),
+                            border: .Some(p.critical),
+                            border_w: 1.0,
+                            radius: 2.0,
+                            pad: ui.Insets.all(14.0),
+                        })
+                        let warn_title = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+                        let warn_body = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.muted) })
+                        v.col("terminate-confirm", ui.Box { style: warn_card, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                            v.text("title", "Confirm process termination", warn_title)
+                            v.text("body", body_text, warn_body)
+                            v.text("esc-hint", "Press Esc to cancel.", warn_body)
+                            v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                                pill_button(mut v, "term-cancel", "Cancel", false, .CancelTerminate, p)
+                                action_button(mut v, "term-confirm", confirm_label, p.critical, p.bg, .ConfirmTerminate)
+                            }
+                        }
+                    },
+                    .None => {},
+                }
+            }
+            match s.termination_status {
+                .Some(status) => {
+                    let status_text = status
+                    let card_st = v.style(ui.Style {
+                        bg: .Some(p.surface),
+                        border: .Some(p.border),
+                        border_w: 1.0,
+                        radius: 1.0,
+                        pad: ui.Insets.xy(12.0, 8.0),
+                    })
+                    let status_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.text) })
+                    v.col("termination-status", ui.Box { style: card_st, w: .Fill, h: .Hug }) { mut v =>
+                        v.text("msg", status_text, status_st)
+                    }
+                },
+                .None => {},
+            }
+
+            let field_st = v.style(ui.Style {
+                bg: .Some(p.bg),
+                border: .Some(p.border),
+                border_w: 1.0,
+                radius: 1.0,
+                pad: ui.Insets.xy(10.0, 6.0),
+                color: .Some(p.text),
+                font: ui.Font.sized(12.5, ui.FACE_MONO),
+            })
+            v.row("process-controls", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.field(
+                    "process-search",
+                    "Search by name or path",
+                    s.process_query,
+                    ui.FieldSpec { w: .Fill, h: .Fixed(34.0), style: field_st },
+                ) { move text => .SetProcessQuery(move text) }
+                pill_button(mut v, "sort-cpu", "Sort: CPU", s.process_sort == .Cpu, .SetProcessSort(.Cpu), p)
+                pill_button(mut v, "sort-memory", "Sort: Memory", s.process_sort == .Memory, .SetProcessSort(.Memory), p)
+                pill_button(mut v, "process-tree", "Tree view", s.process_tree, .ToggleProcessTree, p)
+            }
+            let protect_summary: str = if s.protected_processes.trim().is_empty() {
+                "Protected list: none (add names in Settings)"
+            } else {
+                "Protected list: ${s.protected_processes}"
+            }
+            v.text("process-protect-summary", protect_summary, sub_st)
+
+            let total_rows = s.process_rows.len()
+            let page_count = if total_rows == 0u64 { 1u64 } else { (total_rows + PROCESS_PAGE_SIZE - 1u64) / PROCESS_PAGE_SIZE }
+            let page = if s.process_page < page_count { s.process_page } else { page_count - 1u64 }
+            let start = page * PROCESS_PAGE_SIZE
+            let end = if start + PROCESS_PAGE_SIZE < total_rows { start + PROCESS_PAGE_SIZE } else { total_rows }
+            let shown = if end > start { end - start } else { 0u64 }
+
+            let selected_count = s.selected_pids.len()
+            if selected_count > 0u64 {
+                let sel_card = v.style(ui.Style {
+                    bg: .Some(ui.Color.mix_srgb(p.surface, p.critical, 0.10)),
+                    border: .Some(p.critical),
+                    border_w: 1.0,
+                    radius: 2.0,
+                    pad: ui.Insets.xy(12.0, 6.0),
+                })
+                let sel_text = std.text.show(selected_count)
+                let sel_label = "${sel_text} process(es) selected for batch termination"
+                let end_label = "End selected (${sel_text})"
+                v.row("process-selection", ui.Box { style: sel_card, w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                    v.text("count", sel_label, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.text) }))
+                    v.space()
+                    pill_button(mut v, "selection-clear", "Clear", false, .ClearProcessSelection, p)
+                    action_button(mut v, "end-selected", end_label, p.critical, p.bg, .RequestTerminateSelected)
+                }
+            } else {
+                v.text("process-hint", "Tick rows to batch-end several processes, or click a process name to inspect details.", sub_st)
+            }
+
+            let summary = if total_rows == 0u64 {
+                "No matching processes (0 of ${s.process_total})"
+            } else {
+                let first = start + 1u64
+                "Showing ${first}-${end} of ${s.process_total} processes (${total_rows} matching)"
+            }
+            v.text("process-summary", summary, sub_st)
+
+            // Is every selectable process on this page already ticked?
+            let page_selectable = 0u64
+            let page_all_selected = true
+            for i in start..end {
+                if i < total_rows {
+                    let pid = s.process_rows[i].pid
+                    let name = s.process_rows[i].name
+                    let selectable = pid > 4u32 && pid != s.current_pid && !inspector.detect.process_name_in_list(name, s.protected_processes)
+                    if selectable {
+                        page_selectable += 1u64
+                        let chosen = false
+                        for k in 0..s.selected_pids.len() {
+                            if s.selected_pids[k] == pid {
+                                chosen = true
+                            }
+                        }
+                        if !chosen {
+                            page_all_selected = false
+                        }
+                    }
+                }
+            }
+            let page_select_label: str = if page_selectable > 0u64 && page_all_selected {
+                "Unselect page"
+            } else {
+                "Select page"
+            }
+            let page_all_active = page_selectable > 0u64 && page_all_selected
+            let page_number = page + 1u64
+            let page_text = "Page ${page_number} of ${page_count}"
+            v.row("process-pager", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                v.text("page-info", page_text, sub_st)
+                v.space()
+                pill_button(mut v, "select-page", page_select_label, page_all_active, .ToggleSelectPage, p)
+                pill_button(mut v, "page-prev", "Previous", false, .ProcessPagePrev, p)
+                pill_button(mut v, "page-next", "Next", false, .ProcessPageNext, p)
+            }
+
+            if s.process_rows.len() == 0u64 {
+                let card_st = card_style(mut v, p)
+                v.col("process-empty", ui.Box { style: card_st, w: .Fill, h: .Hug }) { mut v =>
+                    v.text("msg", "No matching processes.", sub_st)
+                }
+            } else {
+                let header_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(p.muted) })
+                v.row("process-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                    v.col("h-pick", ui.Box { w: .Fixed(22.0), h: .Hug, align: .Center }) { mut v => v.text("t", "SEL", header_st) }
+                    v.col("h-name", ui.Box { w: .Fill, h: .Hug }) { mut v => v.text("t", "PROCESS", header_st) }
+                    v.col("h-cpu", ui.Box { w: .Fixed(58.0), h: .Hug }) { mut v => v.text("t", "CPU", header_st) }
+                    v.col("h-mem", ui.Box { w: .Fixed(64.0), h: .Hug }) { mut v => v.text("t", "MEMORY", header_st) }
+                    v.col("h-ws", ui.Box { w: .Fixed(80.0), h: .Hug }) { mut v => v.text("t", "WORKING SET", header_st) }
+                    v.col("h-act", ui.Box { w: .Fixed(84.0), h: .Hug, align: .Center }) { mut v => v.text("t", "ACTION", header_st) }
+                }
+                for i in 0..shown {
+                    let process = s.process_rows[start + i]
+                    let name = process.name
+                    let pid = process.pid
+                    let ppid = process.parent_pid
+                    let threads = process.thread_count
+                    let cpu_text = short_percent(process.cpu_percent)
+                    let mem_text = short_percent(process.memory_percent)
+                    let ws_text = short_mib(process.working_set_bytes)
+                    let ws_full = opt_mib(process.working_set_bytes)
+                    let priv_full = opt_mib(process.private_bytes)
+                    let path_text: str = match process.path {
+                        .Some(path) => path.clone(),
+                        .None => "Unavailable",
+                    }
+                    let pid_text = std.text.show(pid)
+                    let ppid_text = std.text.show(ppid)
+                    let threads_text = std.text.show(threads)
+                    let on_protect_list = inspector.detect.process_name_in_list(name, s.protected_processes)
+                    let is_system = pid <= 4u32
+                    let is_self = pid == s.current_pid
+                    let can_end = !is_system && !is_self && !on_protect_list
+                    let is_details = match s.selected_process_pid {
+                        .Some(selected_pid) => selected_pid == pid,
+                        .None => false,
+                    }
+                    let is_chosen = false
+                    for k in 0..s.selected_pids.len() {
+                        if s.selected_pids[k] == pid {
+                            is_chosen = true
+                        }
+                    }
+                    let row_bg = if is_chosen || is_details { p.accent_soft } else { p.surface }
+                    let row_border = if is_details { p.accent } else { p.border }
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(row_bg),
+                        border: .Some(row_border),
+                        border_w: 1.0,
+                        radius: 0.0,
+                        pad: ui.Insets.xy(12.0, 6.0),
+                    })
+                    let name_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+                    let meta_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(p.muted) })
+                    let value_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.text) })
+                    let pick_st = v.style(ui.Style {
+                        bg: .Some(if is_chosen { p.accent } else if can_end { p.bg } else { p.surface_alt }),
+                        hover_bg: .Some(if is_chosen { ui.Color.mix_srgb(p.accent, p.text, 0.12) } else if can_end { p.surface_alt } else { p.surface_alt }),
+                        border: .Some(if is_chosen { p.accent } else { p.border }),
+                        border_w: 1.0,
+                        radius: 0.0,
+                    })
+                    let mark_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_BOLD), color: .Some(if is_chosen { p.bg } else { p.muted }) })
+                    v.row("process-${i}", ui.Box { style: row_st, w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                        v.col("pick", ui.Box { style: pick_st, w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v =>
+                            if can_end {
+                                v.on_click(.ToggleProcessSelection(pid))
+                                if is_chosen {
+                                    v.text("mark", "x", mark_st)
+                                }
+                            } else {
+                                v.text("mark", "-", mark_st)
+                            }
+                        }
+                        v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 1.0, pad: ui.Insets.xy(2.0, 2.0) }) { mut v =>
+                            v.on_click(.SelectProcess(pid))
+                            v.row("name-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                                if s.process_tree {
+                                    let depth = if start + i < s.process_depths.len() { s.process_depths[start + i] } else { 0u32 }
+                                    if depth > 0u32 {
+                                        let indent = depth.to_f32() * 14.0
+                                        v.rect("indent", ui.Box { w: .Fixed(indent), h: .Fixed(1.0) })
+                                        v.text("branch", "`-", meta_st)
+                                    }
+                                }
+                                v.text("name", name, name_st)
+                            }
+                            v.text("pid", "PID ${pid_text} - PPID ${ppid_text}", meta_st)
+                        }
+                        v.col("cpu-col", ui.Box { w: .Fixed(58.0), h: .Hug }) { mut v => v.text("v", cpu_text, value_st) }
+                        v.col("mem-col", ui.Box { w: .Fixed(64.0), h: .Hug }) { mut v => v.text("v", mem_text, value_st) }
+                        v.col("ws-col", ui.Box { w: .Fixed(80.0), h: .Hug }) { mut v => v.text("v", ws_text, value_st) }
+                        if can_end {
+                            action_button(mut v, "end-${i}", "End", ui.Color.mix_srgb(p.surface, p.critical, 0.12), p.critical, .RequestTerminate(pid))
+                        } else {
+                            v.col("protected-col", ui.Box { w: .Fixed(84.0), h: .Hug, align: .Center }) { mut v =>
+                                v.text("v", if is_self { "Current" } else { "Protected" }, meta_st)
+                            }
+                        }
+                    }
+                    if is_details {
+                        let detail_st = v.style(ui.Style {
+                            bg: .Some(p.surface_alt),
+                            border: .Some(p.border),
+                            border_w: 1.0,
+                            radius: 0.0,
+                            pad: ui.Insets.all(14.0),
+                        })
+                        let d_title_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_BOLD), color: .Some(p.text) })
+                        let d_label_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(p.muted) })
+                        let d_value_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.code) })
+                        let protect_reason: str = if is_self {
+                            "Protected: this Inspector session"
+                        } else if is_system {
+                            "Protected: system process (PID 4 or lower)"
+                        } else if on_protect_list {
+                            "Protected: name is on your protected list"
+                        } else {
+                            "Selectable for termination"
+                        }
+                        v.col("details-${i}", ui.Box { style: detail_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                            v.row("detail-head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                                v.text("title", "Process details - ${name}", d_title_st)
+                                pill_button(mut v, "detail-close", "Close details", false, .ClearProcessDetails, p)
+                            }
+                            v.row("detail-cols", ui.Box { w: .Fill, h: .Hug, gap: 24.0, align: .Start }) { mut v =>
+                                v.col("detail-left", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                                    info_row(mut v, "d-pid", "PID", pid_text, p)
+                                    info_row(mut v, "d-ppid", "Parent PID", ppid_text, p)
+                                    info_row(mut v, "d-threads", "Threads", threads_text, p)
+                                    info_row(mut v, "d-cpu", "CPU usage", cpu_text, p)
+                                    info_row(mut v, "d-mem", "Memory share", mem_text, p)
+                                }
+                                v.col("detail-right", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                                    info_row(mut v, "d-ws", "Working set", ws_full, p)
+                                    info_row(mut v, "d-priv", "Private bytes", priv_full, p)
+                                    info_row(mut v, "d-protect", "Termination", protect_reason, p)
+                                }
+                            }
+                            v.col("detail-path", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                                v.text("label", "Executable path", d_label_st)
+                                v.text("value", path_text, d_value_st)
+                            }
+                            v.row("detail-actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                                if can_end {
+                                    action_button(mut v, "detail-end", "End process", p.critical, p.bg, .RequestTerminate(pid))
+                                } else {
+                                    v.text("locked", "This process cannot be ended from Inspector.", d_label_st)
+                                }
+                                v.space()
+                                if can_end {
+                                    let mark_label: str = if is_chosen { "Remove from batch" } else { "Add to batch selection" }
+                                    let mark_active = is_chosen
+                                    pill_button(mut v, "detail-mark", mark_label, mark_active, .ToggleProcessSelection(pid), p)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        .None => draw_collecting(mut v, p),
+    }
+}
+priv fn draw_diagnostics_page(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    page_header(mut v, s, p)
+    let title_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_BOLD), color: .Some(p.text) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.muted) })
+    let item_title_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_BOLD), color: .Some(p.text) })
+    let item_detail_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(p.muted) })
+    let link_text_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(p.accent_bright) })
+    let stamp_st = v.style(ui.Style { bg: .Some(p.accent), radius: 0.0, pad: ui.Insets.xy(7.0, 2.0) })
+    let stamp_text_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_BOLD), color: .Some(p.bg) })
+    let muted_stamp_st = v.style(ui.Style {
+        bg: .Some(p.surface_alt),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 0.0,
+        pad: ui.Insets.xy(7.0, 2.0),
+    })
+    let muted_stamp_text_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(p.muted) })
+    let alerts_card = card_style(mut v, p)
+    v.col("diag-alerts", ui.Box { style: alerts_card, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.row("alerts-head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+            v.row("alerts-title", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("title", "Sustained alerts", title_st)
+                if s.alerts_enabled {
+                    v.col("stamp", ui.Box { style: stamp_st, w: .Hug, h: .Hug }) { mut v =>
+                        v.text("t", "ON", stamp_text_st)
+                    }
+                } else {
+                    v.col("stamp", ui.Box { style: muted_stamp_st, w: .Hug, h: .Hug }) { mut v =>
+                        v.text("t", "PAUSED", muted_stamp_text_st)
+                    }
+                }
+            }
+            v.row("alerts-actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                pill_button(mut v, "alerts-on", "alerts on", s.alerts_enabled, .SetAlertsEnabled(true), p)
+                pill_button(mut v, "alerts-off", "alerts off", !s.alerts_enabled, .SetAlertsEnabled(false), p)
+            }
+        }
+        v.text("alerts-body", "Alerts fire only when a condition holds for the sustain window set in each rule. Defaults: CPU 85% for 5 s, memory 90% for 5 s, CPU thermal zone 90 C for 10 s, disk 90% for 10 s, low battery 20% for 10 s. Edit rules in Settings. Desktop notifications are best effort.", body_st)
+        let snooze_secs = alerts_snoozed_seconds(s)
+        let snooze_state: str = if snooze_secs > 0u64 {
+            "Snoozed - ${snooze_remaining_label(snooze_secs)} remaining"
+        } else {
+            "Not snoozed"
+        }
+        if is_narrow_layout(s) {
+            v.col("alerts-snooze", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                v.text("snooze-label", "Snooze notifications:", body_st)
+                v.row("snooze-buttons", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    pill_button(mut v, "snooze-15", "15 min", false, .SnoozeAlerts(15), p)
+                    pill_button(mut v, "snooze-60", "1 hour", false, .SnoozeAlerts(60), p)
+                    if snooze_secs > 0u64 {
+                        pill_button(mut v, "snooze-clear", "Clear snooze", true, .SnoozeAlerts(0), p)
+                    }
+                    v.space()
+                    v.text("snooze-state", snooze_state, body_st)
+                }
+            }
+        } else {
+            v.row("alerts-snooze", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("snooze-label", "Snooze notifications:", body_st)
+                pill_button(mut v, "snooze-15", "15 min", false, .SnoozeAlerts(15), p)
+                pill_button(mut v, "snooze-60", "1 hour", false, .SnoozeAlerts(60), p)
+                if snooze_secs > 0u64 {
+                    pill_button(mut v, "snooze-clear", "Clear snooze", true, .SnoozeAlerts(0), p)
+                }
+                v.space()
+                v.text("snooze-state", snooze_state, body_st)
+            }
+        }
+        if !s.alerts_enabled {
+            v.text("alerts-paused", "Alerts are paused. Findings below are still evaluated every sample.", body_st)
+        } else if s.alert_engine.active.len() == 0u64 {
+            v.text("alerts-none", "No sustained alerts are active right now.", body_st)
+        } else {
+            for i in 0..s.alert_engine.active.len() {
+                let alert = s.alert_engine.active[i]
+                let a_title = alert.title
+                let a_detail = alert.detail
+                let kind_label = alert.kind.label()
+                let sev_label = alert.severity.label()
+                let dot_st = v.style(ui.Style { bg: .Some(severity_color(p, Option.Some(alert.severity))), radius: 4.0 })
+                v.row("alert-${i}", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    v.rect("dot", ui.Box { style: dot_st, w: .Fixed(8.0), h: .Fixed(8.0) })
+                    v.text("title", a_title, item_title_st)
+                    v.text("detail", a_detail, item_detail_st)
+                    v.space()
+                    v.text("kind", "${kind_label} - ${sev_label}", item_detail_st)
+                }
+            }
+        }
+        if s.alert_engine.history.len() > 0u64 {
+            let hist_len = s.alert_engine.history.len()
+            let shown = if hist_len < 5u64 { hist_len } else { 5u64 }
+            let now_ms: u64 = match s.snapshot {
+                .Some(snapshot) => snapshot.timestamp_ms,
+                .None => 0u64,
+            }
+            let divider_st = v.style(ui.Style { bg: .Some(p.border) })
+            v.rect("alerts-divider", ui.Box { style: divider_st, w: .Fill, h: .Fixed(1.0) })
+            v.row("history-head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("history-title", "Recent alerts (${hist_len})", item_title_st)
+                v.row("clear", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                    v.on_click(.ClearAlertHistory)
+                    v.text("label", "clear history", link_text_st)
+                    chevron_icon(mut v, "chev", p.accent_bright, 9.0)
+                }
+            }
+            for i in 0..shown {
+                let record = s.alert_engine.history[hist_len - 1u64 - i]
+                let r_title = record.title
+                let r_detail = record.detail
+                let age = fmt_age(now_ms, record.uptime_ms)
+                let sev_label = record.severity.label()
+                let dot_st = v.style(ui.Style { bg: .Some(severity_color(p, Option.Some(record.severity))), radius: 4.0 })
+                v.row("history-${i}", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    v.rect("dot", ui.Box { style: dot_st, w: .Fixed(7.0), h: .Fixed(7.0) })
+                    v.text("title", "${r_title} (${sev_label})", item_detail_st)
+                    v.text("detail", r_detail, item_detail_st)
+                    v.space()
+                    v.text("age", age, item_detail_st)
+                }
+            }
+        }
+        match s.diagnostics_status {
+            .Some(status) => {
+                let status_text = status
+                v.text("diag-status", status_text, link_text_st)
+            },
+            .None => {},
+        }
+    }
+
+    match s.report {
+        .Some(report) => {
+            let severity = report.highest_severity()
+            let sev_color = severity_color(p, severity)
+            let summary_card = card_style(mut v, p)
+            let big_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_BOLD), color: .Some(p.text) })
+            let sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.muted) })
+            let overall_text = match severity {
+                .Some(value) => value.label(),
+                .None => "No issues detected",
+            }
+            let count_text = std.text.show(report.findings.len())
+            let profile_label = s.threshold_profile.label()
+            v.col("diag-summary", ui.Box { style: summary_card, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                v.row("diag-overall", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.text("overall", overall_text, big_st)
+                    v.row("badge", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 7.0 }) { mut v =>
+                        v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(sev_color), radius: 4.0 }), w: .Fixed(8.0), h: .Fixed(8.0) })
+                        v.text("count", "${count_text} finding(s)", sub_st)
+                    }
+                }
+                v.text("profile", "Diagnostic profile: ${profile_label} - findings are single-sample checks; sustained alerts are listed above.", sub_st)
+            }
+            if report.findings.len() == 0u64 {
+                let empty_card = card_style(mut v, p)
+                v.col("diag-clean", ui.Box { style: empty_card, w: .Fill, h: .Hug }) { mut v =>
+                    v.text("msg", "No issues detected by the current rule set.", sub_st)
+                }
+            } else {
+                let limit = if report.findings.len() < 30u64 { report.findings.len() } else { 30u64 }
+                for i in 0..limit {
+                    let finding = report.findings[i]
+                    let f_color = severity_color(p, Option.Some(finding.severity))
+                    let f_sev = finding.severity.label()
+                    let f_cat = finding.category.label()
+                    let f_title = finding.title
+                    let f_expl = finding.explanation
+                    let f_rec = finding.recommendation
+                    let card_st = v.style(ui.Style {
+                        bg: .Some(p.surface),
+                        border: .Some(p.border),
+                        border_w: 1.0,
+                        radius: 2.0,
+                        pad: ui.Insets.all(14.0),
+                    })
+                    let f_title_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_BOLD), color: .Some(p.text) })
+                    let sev_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(f_color) })
+                    let f_body_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.muted) })
+                    let rec_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.code) })
+                    v.col("finding-${i}", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                        v.row("finding-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                            v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(f_color), radius: 4.0 }), w: .Fixed(8.0), h: .Fixed(8.0) })
+                            v.text("sev", "[${f_sev}]", sev_st)
+                            v.text("title", f_title, f_title_st)
+                            v.space()
+                            v.text("cat", f_cat, sev_st)
+                        }
+                        v.text("explanation", f_expl, f_body_st)
+                        v.text("recommendation", "Recommendation: ${f_rec}", rec_st)
+                        match finding.process_name {
+                            .Some(name) => {
+                                let ignore_name = name.clone()
+                                v.row("finding-ignore", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End, gap: 5.0 }) { mut v =>
+                                    v.on_click(.IgnoreFindingProcess(ignore_name))
+                                    v.text("label", "ignore ${name}", link_text_st)
+                                    chevron_icon(mut v, "chev", p.accent_bright, 9.0)
+                                }
+                            },
+                            .None => {},
+                        }
+                    }
+                }
+                if report.findings.len() > 30u64 {
+                    let remaining = report.findings.len() - 30u64
+                    v.text("more", "Showing the 30 highest-severity findings. ${remaining} more in Reports.", sub_st)
+                }
+            }
+        },
+        .None => draw_collecting(mut v, p),
+    }
+}
+
+priv fn draw_reports_page(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    page_header(mut v, s, p)
+    match s.report {
+        .Some(report) => {
+            let card_st = card_style(mut v, p)
+            let title_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_BOLD), color: .Some(p.text) })
+            let body_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.muted) })
+            let overall = match report.highest_severity() {
+                .Some(value) => value.label(),
+                .None => "No issues detected",
+            }
+            let count_text = std.text.show(report.findings.len())
+            let generated_text = std.text.show(report.generated_at_unix)
+            let profile_label = s.threshold_profile.label()
+            let folder_label: str = if s.report_dir.trim().is_empty() {
+                "User profile folder (default)"
+            } else {
+                s.report_dir.clone()
+            }
+            v.col("report-summary", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                v.text("title", "Generated diagnostic report", title_st)
+                v.text("body", "A live report is regenerated every monitoring tick. Save text, HTML, or JSON; every save keeps a timestamped copy in the export folder.", body_st)
+                info_row(mut v, "rep-overall", "Overall severity", overall, p)
+                info_row(mut v, "rep-count", "Findings", count_text, p)
+                info_row(mut v, "rep-profile", "Diagnostic profile", profile_label, p)
+                info_row(mut v, "rep-folder", "Export folder", folder_label, p)
+                info_row(mut v, "rep-time", "Generated at (Unix)", generated_text, p)
+                v.row("report-actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    action_button(mut v, "save-report", "Save text", p.accent, p.bg, .SaveReport)
+                    action_button(mut v, "save-html", "Save HTML", p.surface_alt, p.code, .SaveReportHtml)
+                    action_button(mut v, "save-json", "Save JSON", p.surface_alt, p.code, .SaveReportJson)
+                    action_button(mut v, "copy-report", "Copy", p.surface_alt, p.code, .CopyReport)
+                    action_button(mut v, "open-folder", "Open folder", p.surface_alt, p.code, .OpenReportFolder)
+                }
+                match s.report_status {
+                    .Some(status) => {
+                        let status_text = status
+                        v.text("report-status", status_text, v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.accent_bright) }))
+                    },
+                    .None => {},
+                }
+            }
+            let preview_card = card_style(mut v, p)
+            let mono_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.code) })
+            let lines = s.report_text.split("\n")
+            let shown = if lines.len() < 36u64 { lines.len() } else { 36u64 }
+            v.col("report-preview", ui.Box { style: preview_card, w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                panel_title(mut v, "preview-head", "Report preview", "first 36 lines", p)
+                for i in 0..shown {
+                    let line = lines[i]
+                    if !line.is_empty() {
+                        v.text("line-${i}", line, mono_st)
+                    }
+                }
+            }
+        },
+        .None => draw_collecting(mut v, p),
+    }
+}
+
+priv fn draw_alert_rules_card(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    let card_st = card_style(mut v, p)
+    let title_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.muted) })
+    let row_st = v.style(ui.Style {
+        bg: .Some(p.surface_alt),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 1.0,
+        pad: ui.Insets.xy(10.0, 6.0),
+    })
+    let rule_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+    let value_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.code) })
+    let muted_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(p.muted) })
+    let rules: [inspector.settings.AlertRule; 5] = [.Cpu, .Memory, .Temperature, .Disk, .Battery]
+    v.col("settings-rules", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.text("title", "Custom alert rules", title_st)
+        v.text("body", "Per-rule switches, thresholds, and sustain windows. Changes apply on the next sample and are saved immediately. Ranges: CPU, memory, disk 5-99%; thermal zone 40-110 C; battery 5-50%; sustain 1-300 s.", body_st)
+        if !s.alerts_enabled {
+            v.text("rules-paused", "Alert master switch is off - these rules are stored and take effect when alerts are turned back on.", muted_st)
+        }
+        for i in 0..5u64 {
+            let rule = rules[i]
+            let cfg = s.alert_prefs.rule(rule)
+            let r_name = rule.label()
+            let unit = rule.unit()
+            let threshold_text: str = if unit == "%" {
+                ">= ${cfg.threshold}%"
+            } else {
+                ">= ${cfg.threshold} ${unit}"
+            }
+            let seconds_text = "${cfg.seconds} s"
+            let toggle_label: str = if cfg.enabled { "on" } else { "off" }
+            let toggle_msg: Msg = if cfg.enabled {
+                .SetAlertRuleEnabled(rule, false)
+            } else {
+                .SetAlertRuleEnabled(rule, true)
+            }
+            v.row("rule-${i}", ui.Box { style: row_st, w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                v.text("name", r_name, rule_st)
+                v.space()
+                pill_button(mut v, "rule-toggle", toggle_label, cfg.enabled, move toggle_msg, p)
+                pill_button(mut v, "rule-th-minus", "-", false, .StepAlertThreshold(rule, -5), p)
+                v.col("rule-th", ui.Box { w: .Fixed(78.0), h: .Hug, align: .Center }) { mut v =>
+                    v.text("v", threshold_text, value_st)
+                }
+                pill_button(mut v, "rule-th-plus", "+", false, .StepAlertThreshold(rule, 5), p)
+                v.rect("rule-gap", ui.Box { w: .Fixed(6.0), h: .Fixed(1.0) })
+                pill_button(mut v, "rule-sec-minus", "-", false, .StepAlertSeconds(rule, -1), p)
+                v.col("rule-sec", ui.Box { w: .Fixed(42.0), h: .Hug, align: .Center }) { mut v =>
+                    v.text("v", seconds_text, value_st)
+                }
+                pill_button(mut v, "rule-sec-plus", "+", false, .StepAlertSeconds(rule, 1), p)
+            }
+        }
+    }
+}
+
+priv fn shortcut_row(mut v: ui.View<Msg>, key: str, keys: str, desc: str, p: Palette) {
+    let k_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(p.accent_bright) })
+    let d_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.text) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 10.0 }) { mut v =>
+        v.col("keys", ui.Box { w: .Fixed(118.0), h: .Hug }) { mut v => v.text("k", keys, k_st) }
+        v.col("desc", ui.Box { w: .Fill, h: .Hug }) { mut v => v.text("d", desc, d_st) }
+    }
+}
+
+priv fn draw_accessibility_card(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    let card_st = card_style(mut v, p)
+    let title_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.muted) })
+    let sub_title_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_BOLD), color: .Some(p.text) })
+    let hc_on = s.high_contrast || s.system_high_contrast
+    let hc_state: str = if s.high_contrast && s.system_high_contrast {
+        "manual + Windows theme"
+    } else if s.system_high_contrast {
+        "Windows contrast theme"
+    } else if s.high_contrast {
+        "manual"
+    } else {
+        "off"
+    }
+    v.col("settings-access", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.text("title", "Accessibility & shortcuts", title_st)
+        v.text("body", "High contrast swaps the dark theme for pure black surfaces, white text and borders, yellow accents, and bright status colors. It turns on automatically while a Windows contrast theme is active, or you can enable it here. The mini monitor is a compact always-on-top window with live tiles and charts.", body_st)
+        v.row("hc-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.text("hc-label", "High contrast palette:", body_st)
+            pill_button(mut v, "hc-on", "on", hc_on, .SetHighContrast(true), p)
+            pill_button(mut v, "hc-off", "off", !hc_on, .SetHighContrast(false), p)
+            v.space()
+            v.text("hc-state", hc_state, body_st)
+        }
+        v.row("mini-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.text("mini-label", "Mini monitor:", body_st)
+            let mini_label: str = if s.mini_mode { "exit mini" } else { "enter mini" }
+            pill_button(mut v, "mini-toggle", mini_label, s.mini_mode, .ToggleMiniMode, p)
+            v.space()
+            v.text("mini-note", "Always on top - Ctrl+M toggles, Esc leaves", body_st)
+        }
+        v.rect("access-divider", ui.Box { style: v.style(ui.Style { bg: .Some(p.border) }), w: .Fill, h: .Fixed(1.0) })
+        v.text("keys-title", "Keyboard shortcuts", sub_title_st)
+        shortcut_row(mut v, "key-pages", "Ctrl+1-9", "Switch pages: Dashboard, CPU, Memory, GPU, Storage, Processes, Network, Power, Diagnostics", p)
+        shortcut_row(mut v, "key-settings", "Ctrl+0", "Settings", p)
+        shortcut_row(mut v, "key-reports", "Ctrl+R", "Reports", p)
+        shortcut_row(mut v, "key-mini", "Ctrl+M", "Toggle the always-on-top mini monitor", p)
+        shortcut_row(mut v, "key-esc", "Esc", "Cancel a pending process termination, or leave mini mode", p)
+        shortcut_row(mut v, "key-focus", "Tab / Shift+Tab", "Move keyboard focus between controls", p)
+        shortcut_row(mut v, "key-press", "Enter / Space", "Activate the focused control", p)
+    }
+}
+
+priv fn draw_settings_page(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    page_header(mut v, s, p)
+    let card_st = card_style(mut v, p)
+    let title_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.muted) })
+    let profiles: [inspector.diagnostics.ThresholdProfile; 3] = [.Balanced, .Strict, .Relaxed]
+    v.col("settings-profile", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.text("title", "Diagnostic profile", title_st)
+        v.text("body", "Choose how sensitive the diagnostics engine is. Changes apply immediately and are saved for the next launch.", body_st)
+        for i in 0..3u64 {
+            let profile = profiles[i]
+            let active = s.threshold_profile == profile
+            let p_label = profile.label()
+            let p_desc = profile.description()
+            let row_st = v.style(ui.Style {
+                bg: .Some(if active { p.accent } else { p.surface }),
+                hover_bg: .Some(if active { ui.Color.mix_srgb(p.accent, p.text, 0.12) } else { p.surface_alt }),
+                pressed_bg: .Some(if active { ui.Color.mix_srgb(p.accent, p.text, 0.2) } else { ui.Color.mix_srgb(p.surface_alt, p.text, 0.08) }),
+                border: .Some(if active { p.accent } else { p.border }),
+                border_w: 1.0,
+                radius: 1.0,
+                pad: ui.Insets.xy(12.0, 10.0),
+            })
+            let row_title = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(if active { p.bg } else { p.text }) })
+            let row_desc = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(if active { p.bg } else { p.muted }) })
+            let active_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(if active { p.bg } else { p.muted }) })
+            v.row("profile-${i}", ui.Box { style: row_st, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
+                v.on_click(.SetThresholdProfile(profile))
+                v.col("text", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("label", p_label, row_title)
+                    v.text("desc", p_desc, row_desc)
+                }
+                if active {
+                    v.text("active", "active", active_st)
+                }
+            }
+        }
+    }
+
+    let intervals: [inspector.settings.SampleInterval; 3] = [.HalfSecond, .OneSecond, .TwoSeconds]
+    let span_text = std.text.show(history_span_seconds(s.sample_interval))
+    let active_interval_label = s.sample_interval.label()
+    let interval_summary = "Every ${active_interval_label} - ${span_text} s of chart history"
+    v.col("settings-sampling", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.text("title", "Sampling", title_st)
+        v.text("body", "How often the background monitor collects readings. Changes are saved immediately and take effect from the next sample.", body_st)
+        v.row("interval-pills", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            for i in 0..3u64 {
+                let interval = intervals[i]
+                let i_label = interval.label()
+                pill_button(mut v, "interval-${i}", i_label, s.sample_interval == interval, .SetSampleInterval(interval), p)
+            }
+            v.space()
+            v.text("interval-summary", interval_summary, body_st)
+        }
+    }
+
+    v.col("settings-alerts", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.text("title", "Monitoring alerts", title_st)
+        v.text("body", "Sustained-threshold alerts for CPU, memory, CPU thermal zone, low disk space, and low battery. Snooze notifications for 15 minutes or 1 hour from Diagnostics or the tray icon menu. Desktop notifications are best effort; alert history is kept for this session.", body_st)
+        v.row("alerts-pills", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            pill_button(mut v, "set-alerts-on", "alerts on", s.alerts_enabled, .SetAlertsEnabled(true), p)
+            pill_button(mut v, "set-alerts-off", "alerts off", !s.alerts_enabled, .SetAlertsEnabled(false), p)
+            v.space()
+            let snooze_secs = alerts_snoozed_seconds(s)
+            let snooze_note: str = if snooze_secs > 0u64 {
+                "Notifications snoozed - ${snooze_remaining_label(snooze_secs)} remaining"
+            } else {
+                "Master switch for all alert rules"
+            }
+            v.text("alerts-note", snooze_note, body_st)
+        }
+    }
+    draw_alert_rules_card(s, mut v, p)
+
+    v.col("settings-logging", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.text("title", "Session logging (CSV)", title_st)
+        v.text("body", "Record one CSV row per monitoring tick under %APPDATA%\\BloodSystemInspector\\logs. Each session gets its own timestamped file. Logging is not saved across launches.", body_st)
+        v.row("logging-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            if s.logging_active {
+                action_button(mut v, "log-toggle", "Stop logging", p.accent, p.bg, .ToggleLogging)
+            } else {
+                action_button(mut v, "log-toggle", "Start logging", p.accent, p.bg, .ToggleLogging)
+            }
+            v.text("logging-state", if s.logging_active { "logging" } else { "idle" }, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(if s.logging_active { p.accent_bright } else { p.muted }) }))
+            v.space()
+            if s.logging_active {
+                let rows_text = std.text.show(s.log_rows)
+                v.text("logging-rows", "${rows_text} rows written", body_st)
+            }
+        }
+        match s.log_status {
+            .Some(status) => {
+                let status_text = status
+                v.text("logging-status", status_text, body_st)
+            },
+            .None => {},
+        }
+    }
+
+    v.col("settings-tray", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.text("title", "Tray & startup", title_st)
+        v.text("body", "Keep monitoring while the window is hidden in the notification area. Right-click the tray icon for Open / Hide / Exit. Start with Windows launches minimized to the tray.", body_st)
+        v.row("tray-close-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.text("close-label", "When I close the window:", body_st)
+            pill_button(mut v, "close-to-tray", "hide to tray", s.close_to_tray, .SetCloseToTray(true), p)
+            pill_button(mut v, "close-to-exit", "exit app", !s.close_to_tray, .SetCloseToTray(false), p)
+            v.space()
+            if s.tray_active {
+                action_button(mut v, "hide-now", "Hide to tray", p.surface_alt, p.code, .HideToTray)
+            } else {
+                v.text("tray-unavailable", "tray icon unavailable", body_st)
+            }
+        }
+        v.row("tray-startup-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.text("startup-label", "Start with Windows:", body_st)
+            pill_button(mut v, "startup-on", "on", s.startup_enabled, .SetStartWithWindows(true), p)
+            pill_button(mut v, "startup-off", "off", !s.startup_enabled, .SetStartWithWindows(false), p)
+            v.space()
+            let tray_state: str = if s.tray_active { "tray icon active" } else { "tray icon unavailable in this session" }
+            v.text("tray-state", tray_state, body_st)
+        }
+    }
+    draw_accessibility_card(s, mut v, p)
+
+    let field_st = v.style(ui.Style {
+        bg: .Some(p.bg),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 1.0,
+        pad: ui.Insets.xy(10.0, 6.0),
+        color: .Some(p.text),
+        font: ui.Font.sized(12.5, ui.FACE_MONO),
+    })
+    v.col("settings-ignore", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.text("title", "Ignored processes", title_st)
+        v.text("body", "Process names excluded from unusual-process checks. Separate multiple names with commas; matching ignores letter case. Example: opencode-cli.exe, MyTool.exe", body_st)
+        v.row("ignore-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            v.field(
+                "ignore-field",
+                "Process names, comma-separated",
+                s.ignore_processes,
+                ui.FieldSpec { w: .Fill, h: .Fixed(34.0), style: field_st },
+            ) { move text => .SetIgnoreProcesses(move text) }
+            action_button(mut v, "ignore-apply", "Apply", p.accent, p.bg, .ApplyIgnoreProcesses)
+        }
+    }
+
+    v.col("settings-protect", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.text("title", "Protected processes", title_st)
+        v.text("body", "Names Inspector never ends and never lets you tick for batch termination, in addition to Windows system processes and Inspector itself. Separate multiple names with commas; matching ignores letter case. Example: explorer.exe, lsass.exe", body_st)
+        v.row("protect-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            v.field(
+                "protect-field",
+                "Process names, comma-separated",
+                s.protected_processes,
+                ui.FieldSpec { w: .Fill, h: .Fixed(34.0), style: field_st },
+            ) { move text => .SetProtectProcesses(move text) }
+            action_button(mut v, "protect-apply", "Apply", p.accent, p.bg, .ApplyProtectProcesses)
+        }
+    }
+
+    v.col("settings-reportdir", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.text("title", "Report export folder", title_st)
+        v.text("body", "Folder used by Save report. Leave empty to use your user profile folder. The folder is created automatically if it does not exist.", body_st)
+        v.row("reportdir-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            v.field(
+                "reportdir-field",
+                "Leave empty for your user profile folder",
+                s.report_dir,
+                ui.FieldSpec { w: .Fill, h: .Fixed(34.0), style: field_st },
+            ) { move text => .SetReportDir(move text) }
+            action_button(mut v, "reportdir-apply", "Apply", p.accent, p.bg, .ApplyReportDir)
+        }
+    }
+
+    match s.settings_status {
+        .Some(status) => {
+            let status_text = status
+            let status_card = card_style(mut v, p)
+            let status_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.text) })
+            v.col("settings-status", ui.Box { style: status_card, w: .Fill, h: .Hug }) { mut v =>
+                v.text("msg", status_text, status_st)
+            }
+        },
+        .None => {},
+    }
+
+    let about_card = card_style(mut v, p)
+    v.col("settings-about", ui.Box { style: about_card, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.text("title", "About", title_st)
+        info_row(mut v, "set-name", "Application", "Blood System Inspector", p)
+        info_row(mut v, "set-version", "Version", APP_VERSION, p)
+        info_row(mut v, "set-lang", "Language", "Blood 0.0.22", p)
+        info_row(mut v, "set-toolkit", "UI toolkit", "pkg/ui + pkg/ui.app", p)
+        info_row(mut v, "set-store", "Data folder", "%APPDATA%\\BloodSystemInspector", p)
+        info_row(mut v, "set-settings", "Settings file", "settings.txt in the data folder", p)
+        v.row("about-actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            action_button(mut v, "open-data-folder", "Open data folder", p.surface_alt, p.code, .OpenDataFolder)
+            action_button(mut v, "reset-settings", "Reset settings", p.surface_alt, p.code, .ResetSettings)
+        }
+    }
+}
+
+priv fn draw_network_page(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    page_header(mut v, s, p)
+    match s.snapshot {
+        .Some(snap) => {
+            if snap.network.len() == 0u64 {
+                let card_st = card_style(mut v, p)
+                let body_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(p.muted) })
+                v.col("net-empty", ui.Box { style: card_st, w: .Fill, h: .Hug }) { mut v =>
+                    v.text("msg", "No network adapters were detected.", body_st)
+                }
+            }
+            match primary_network_index(snap.network) {
+                .Some(_) => {
+                    let chart_sub: str = if is_narrow_layout(s) { "last 60 samples" } else { "primary adapter - last 60 samples" }
+                    v.grid(
+                        "net-charts",
+                        ui.Box { w: .Fill, h: .Hug, gap: 12.0 },
+                        [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
+                    ) { mut v =>
+                        trend_chart_card(mut v, "net-down-chart", "Download rate", chart_sub, s.network_down_history, 0.0f32, "MiB/s", p.accent, p)
+                        trend_chart_card(mut v, "net-up-chart", "Upload rate", chart_sub.clone(), s.network_up_history, 0.0f32, "MiB/s", p.warning, p)
+                    }
+                },
+                .None => {},
+            }
+            for i in 0..snap.network.len() {
+                let adapter = snap.network[i]
+                let card_st = card_style(mut v, p)
+                let title_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+                let sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.muted) })
+                let status_color = if adapter.is_up { p.success } else { p.muted }
+                let dot_st = v.style(ui.Style { bg: .Some(status_color), radius: 4.0 })
+                let status_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(status_color) })
+                let name = adapter.name
+                let kind_label = adapter.kind.label()
+                let status_label = if adapter.is_up { "Up" } else { "Down" }
+                let ipv4 = opt_text(adapter.ipv4)
+                let mac = opt_text(adapter.mac)
+                let link = fmt_link_speed(adapter.link_speed_bps)
+                let down = match adapter.download_bps {
+                    .Some(rate) => fmt_rate(rate),
+                    .None => "Unavailable",
+                }
+                let up = match adapter.upload_bps {
+                    .Some(rate) => fmt_rate(rate),
+                    .None => "Unavailable",
+                }
+                let received = fmt_bytes(adapter.receive_bytes)
+                let transmitted = fmt_bytes(adapter.transmit_bytes)
+                v.col("net-${i}", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                    v.row("net-head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
+                        v.col("net-titles", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                            v.text("name", name, title_st)
+                            v.text("kind", kind_label, sub_st)
+                        }
+                        v.row("net-badge", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 7.0 }) { mut v =>
+                            v.rect("dot", ui.Box { style: dot_st, w: .Fixed(8.0), h: .Fixed(8.0) })
+                            v.text("status", status_label, status_st)
+                        }
+                    }
+                    info_row(mut v, "net-ip", "IPv4 address", ipv4, p)
+                    info_row(mut v, "net-mac", "MAC address", mac, p)
+                    info_row(mut v, "net-link", "Link speed", link, p)
+                    info_row(mut v, "net-down", "Download rate", down, p)
+                    info_row(mut v, "net-up", "Upload rate", up, p)
+                    info_row(mut v, "net-rx", "Total received", received, p)
+                    info_row(mut v, "net-tx", "Total transmitted", transmitted, p)
+                }
+            }
+        },
+        .None => draw_collecting(mut v, p),
+    }
+}
+
+priv fn draw_power_page(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    page_header(mut v, s, p)
+    match s.snapshot {
+        .Some(snap) => match snap.power {
+            .Some(power) => {
+                let battery_value = if power.battery_present {
+                    match power.battery_percent {
+                        .Some(percent) => fmt_percent(percent.to_f64()),
+                        .None => "Unavailable",
+                    }
+                } else {
+                    "No battery"
+                }
+                let battery_ratio = match power.battery_percent {
+                    .Some(percent) => if power.battery_present {
+                        Option<f32>.Some(percent.to_f32() / 100.0)
+                    } else {
+                        Option<f32>.None
+                    },
+                    .None => Option<f32>.None,
+                }
+                let battery_color = match power.battery_percent {
+                    .Some(percent) => if percent <= 20u8 {
+                        p.critical
+                    } else if percent <= 40u8 {
+                        p.warning
+                    } else {
+                        p.accent
+                    },
+                    .None => p.muted,
+                }
+                let battery_detail = if power.battery_present {
+                    match power.charging {
+                        .Some(true) => if power.ac_online is .Some(true) { "Charging on AC power" } else { "Charging" },
+                        .Some(false) => if power.ac_online is .Some(true) { "Connected to AC" } else { "On battery power" },
+                        .None => "Battery present",
+                    }
+                } else {
+                    "No battery detected"
+                }
+                let source_value = match power.ac_online {
+                    .Some(true) => "AC online",
+                    .Some(false) => "Battery",
+                    .None => "Unknown",
+                }
+                let source_detail = match power.ac_online {
+                    .Some(true) => "External power connected",
+                    .Some(false) => "Running from battery",
+                    .None => "AC state unavailable",
+                }
+                let health_value = match power.health_percent {
+                    .Some(percent) => fmt_percent(percent),
+                    .None => "Unavailable",
+                }
+                let health_ratio = match power.health_percent {
+                    .Some(percent) => Option<f32>.Some(percent.to_f32() / 100.0),
+                    .None => Option<f32>.None,
+                }
+                let health_color = match power.health_percent {
+                    .Some(percent) => if percent < 80.0 { p.warning } else { p.accent },
+                    .None => p.muted,
+                }
+                let health_detail = match power.design_capacity_mwh {
+                    .Some(design) => match power.full_charge_capacity_mwh {
+                        .Some(full) => {
+                            let full_text = fmt_mwh(full)
+                            let design_text = fmt_mwh(design)
+                            "${full_text} of ${design_text} design"
+                        },
+                        .None => "Full charge capacity unavailable",
+                    },
+                    .None => "Design capacity unavailable",
+                }
+                v.grid(
+                    "power-cards",
+                    ui.Box { w: .Fill, h: .Hug, gap: 14.0 },
+                    [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
+                ) { mut v =>
+                    metric_card(mut v, "power-battery", .Power, "BATTERY CHARGE", battery_value, battery_detail, battery_ratio, battery_color, p)
+                    metric_card(mut v, "power-source", .Power, "POWER SOURCE", source_value, source_detail, Option<f32>.None, p.accent, p)
+                    metric_card(mut v, "power-health", .Power, "BATTERY HEALTH", health_value, health_detail, health_ratio, health_color, p)
+                }
+                if power.battery_present {
+                    v.grid(
+                        "power-charts",
+                        ui.Box { w: .Fill, h: .Hug, gap: 12.0 },
+                        [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
+                    ) { mut v =>
+                        let discharge_title: str = if is_narrow_layout(s) { "Discharge power" } else { "Battery discharge power" }
+                        trend_chart_card(mut v, "battery-chart", "Battery charge", "last 60 samples", s.battery_history, 100.0f32, "%", battery_color, p)
+                        trend_chart_card(mut v, "battery-power-chart", discharge_title, "last 60 samples", s.battery_discharge_history, 0.0f32, "W", p.warning, p)
+                    }
+                }
+                let card_st = card_style(mut v, p)
+                let charging_text = match power.charging {
+                    .Some(true) => "Charging",
+                    .Some(false) => "Not charging",
+                    .None => "Unavailable",
+                }
+                let time_text = match power.battery_time_seconds {
+                    .Some(seconds) => fmt_seconds(seconds),
+                    .None => "Unavailable",
+                }
+                let design_text = match power.design_capacity_mwh {
+                    .Some(value) => fmt_mwh(value),
+                    .None => "Unavailable",
+                }
+                let full_text = match power.full_charge_capacity_mwh {
+                    .Some(value) => fmt_mwh(value),
+                    .None => "Unavailable",
+                }
+                let current_text = match power.current_capacity_mwh {
+                    .Some(value) => fmt_mwh(value),
+                    .None => "Unavailable",
+                }
+                let rate_text = match power.rate_mw {
+                    .Some(value) => "${value} mW",
+                    .None => "Unavailable",
+                }
+                let voltage_text = match power.voltage_mv {
+                    .Some(value) => "${value} mV",
+                    .None => "Unavailable",
+                }
+                let cycles_text = match power.cycle_count {
+                    .Some(value) => std.text.show(value),
+                    .None => "Unavailable",
+                }
+                v.col("power-details", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                    panel_title(mut v, "power-details-head", "Battery details", "", p)
+                    info_row(mut v, "pw-ac", "Power source", source_value, p)
+                    info_row(mut v, "pw-present", "Battery present", if power.battery_present { "Yes" } else { "No" }, p)
+                    info_row(mut v, "pw-charging", "Charging", charging_text, p)
+                    info_row(mut v, "pw-time", "Time remaining", time_text, p)
+                    info_row(mut v, "pw-design", "Design capacity", design_text, p)
+                    info_row(mut v, "pw-full", "Full charge capacity", full_text, p)
+                    info_row(mut v, "pw-current", "Current capacity", current_text, p)
+                    info_row(mut v, "pw-rate", "Power rate", rate_text, p)
+                    info_row(mut v, "pw-voltage", "Voltage", voltage_text, p)
+                    info_row(mut v, "pw-cycles", "Cycle count", cycles_text, p)
+                }
+            },
+            .None => {
+                let card_st = card_style(mut v, p)
+                let body_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(p.muted) })
+                v.col("power-unavailable", ui.Box { style: card_st, w: .Fill, h: .Hug }) { mut v =>
+                    v.text("msg", "Power and battery information are unavailable.", body_st)
+                }
+            },
+        },
+        .None => draw_collecting(mut v, p),
+    }
+}
+
+priv fn machine_system_text(machine: inspector.detect.MachineInfo) -> str {
+    let out = std.text.with_capacity(128u64)
+    match machine.manufacturer {
+        .Some(maker) => match machine.model {
+            .Some(model) => {
+                if model.starts_with(maker) {
+                    out.push(model)
+                } else {
+                    out.push(maker)
+                    out.push(" ")
+                    out.push(model)
+                }
+            },
+            .None => out.push(maker),
+        },
+        .None => match machine.model {
+            .Some(model) => out.push(model),
+            .None => {},
+        },
+    }
+    if out.is_empty() {
+        "Unavailable"
+    } else {
+        out
+    }
+}
+
+priv fn machine_windows_text(machine: inspector.detect.MachineInfo) -> str {
+    let out = std.text.with_capacity(128u64)
+    if machine.windows_product is .Some(value) {
+        out.push(value)
+    }
+    if machine.windows_version is .Some(value) {
+        if !out.is_empty() {
+            out.push(" ")
+        }
+        out.push(value)
+    }
+    if machine.windows_build is .Some(value) {
+        if !out.is_empty() {
+            out.push(" build ")
+        }
+        out.push(value)
+    }
+    if machine.windows_ubr is .Some(value) {
+        if !out.is_empty() {
+            out.push(".")
+        }
+        out.push(std.text.show(value))
+    }
+    if out.is_empty() {
+        "Unavailable"
+    } else {
+        out
+    }
+}
+
+priv fn machine_bios_text(machine: inspector.detect.MachineInfo) -> str {
+    let out = std.text.with_capacity(160u64)
+    if machine.bios_vendor is .Some(value) {
+        out.push(value)
+    }
+    if machine.bios_version is .Some(value) {
+        if !out.is_empty() {
+            out.push(" ")
+        }
+        out.push(value)
+    }
+    if out.is_empty() {
+        "Unavailable"
+    } else {
+        out
+    }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

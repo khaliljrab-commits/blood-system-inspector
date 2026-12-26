@@ -1,0 +1,285 @@
+namespace inspector.app
+
+test "snapshot update fills dashboard state" {
+    provide { std.sys.Clock.Fixed, inspector.platform.WinSys, inspector.platform.GpuNative, inspector.platform.StorageNative, inspector.platform.ProcessNative, inspector.platform.NetworkNative, inspector.platform.PowerNative, inspector.platform.ThermalNative, inspector.platform.CpuCoreNative, inspector.platform.ShellNative } {
+        let cpu = inspector.detect.cpu_info()
+        let machine = inspector.detect.machine_info()
+        let current_pid = inspector.platform.ProcessNative.current_pid()
+        let state = AppState.new(move cpu, current_pid, move machine)
+        let monitor = inspector.monitor.Monitor.new()
+        let snapshot = monitor.sample()
+        update_from_snapshot(mut state, move snapshot)
+        assert state.snapshot is .Some(_)
+        assert state.report is .Some(_)
+        assert state.cpu_history.len() == 0u64
+        assert state.memory_history.len() == 1u64
+        assert state.top_memory.len() > 0u64
+    }
+}
+
+test "network adapter preference and helper formatting" {
+    assert is_virtual_adapter_name("Hyper-V Virtual Ethernet Adapter")
+    assert is_virtual_adapter_name("VirtualBox Host-Only Ethernet Adapter")
+    assert is_virtual_adapter_name("Microsoft Wi-Fi Direct Virtual Adapter")
+    assert !is_virtual_adapter_name("Realtek RTL8822CE 802.11ac PCIe Adapter")
+    assert ascii_contains_ci("Realtek Wi-Fi", "wi-fi")
+    assert !ascii_contains_ci("Realtek Wi-Fi", "ethernet")
+    assert !is_virtual_adapter_name("")
+
+    let network = Vec.with_capacity<inspector.monitor.NetworkReading>(3u64)
+    network.push(inspector.monitor.NetworkReading {
+        name: "Hyper-V Virtual Ethernet Adapter",
+        mac: Option.None,
+        ipv4: Option.Some("172.18.96.1"),
+        kind: .Ethernet,
+        is_up: true,
+        link_speed_bps: 10000000000u64,
+        receive_bytes: 2048u64,
+        transmit_bytes: 4096u64,
+        download_bps: Option.Some(0.0),
+        upload_bps: Option.Some(0.0),
+    })
+    network.push(inspector.monitor.NetworkReading {
+        name: "Realtek Wi-Fi Adapter",
+        mac: Option.None,
+        ipv4: Option.Some("192.168.1.20"),
+        kind: .Wifi,
+        is_up: true,
+        link_speed_bps: 144400000u64,
+        receive_bytes: 5000000u64,
+        transmit_bytes: 1000000u64,
+        download_bps: Option.Some(2500.0),
+        upload_bps: Option.Some(40.0),
+    })
+    network.push(inspector.monitor.NetworkReading {
+        name: "Realtek Ethernet",
+        mac: Option.None,
+        ipv4: Option.Some("169.254.1.2"),
+        kind: .Ethernet,
+        is_up: false,
+        link_speed_bps: 0u64,
+        receive_bytes: 0u64,
+        transmit_bytes: 0u64,
+        download_bps: Option.None,
+        upload_bps: Option.None,
+    })
+    assert primary_network_index(network) == Option.Some(1u64)
+    let empty = Vec.with_capacity<inspector.monitor.NetworkReading>(0u64)
+    assert primary_network_index(empty).is_none()
+    assert history_span_seconds(.HalfSecond) == 30u64
+    assert history_span_seconds(.OneSecond) == 60u64
+    assert history_span_seconds(.TwoSeconds) == 120u64
+}
+
+test "window fit stays within designed bounds and shrinks for small screens" {
+    assert fit_window_size(1920u32, 1040u32) == (980.0f32, 620.0f32)
+    assert fit_window_size(1229u32, 620u32) == (980.0f32, 574.0f32)
+    assert fit_window_size(700u32, 400u32) == (760.0f32, 520.0f32)
+    assert fit_window_size(800u32, 400u32) == (768.0f32, 520.0f32)
+    let (w, h) = fit_window_size(1000u32, 600u32)
+    assert w == 968.0f32
+    assert h == 554.0f32
+    // 1024x768 @ 125% scaling: logical work area about 819x576 -> raw 787x530 fits inside the window.
+    assert fit_window_size(819u32, 576u32) == (787.0f32, 530.0f32)
+    // 1024x768 @ 100%: logical work area 1024x728 -> clamped to the design size.
+    assert fit_window_size(1024u32, 728u32) == (980.0f32, 620.0f32)
+    assert WINDOW_MIN_W == 760.0f32 && WINDOW_MIN_H == 520.0f32
+}
+
+test "health score labels and compact GPU names" {
+    let clean = inspector.diagnostics.DiagnosticReport {
+        generated_at_unix: 0i64,
+        findings: Vec.with_capacity<inspector.diagnostics.DiagnosticFinding>(0u64),
+    }
+    assert health_score(Option.Some(clean)) == 100u8
+    assert health_score(Option.None) == 100u8
+    assert health_label(100u8) == "NORMAL"
+    assert health_label(80u8) == "NORMAL"
+    assert health_label(79u8) == "FAIR"
+    assert health_label(55u8) == "FAIR"
+    assert health_label(54u8) == "AT RISK"
+    assert health_label(30u8) == "AT RISK"
+    assert health_label(29u8) == "CRITICAL"
+
+    let findings = Vec.with_capacity<inspector.diagnostics.DiagnosticFinding>(3u64)
+    findings.push(inspector.diagnostics.DiagnosticFinding {
+        category: .UnusualProcess,
+        severity: .Medium,
+        title: "a",
+        explanation: "b",
+        recommendation: "c",
+    })
+    findings.push(inspector.diagnostics.DiagnosticFinding {
+        category: .Overheating,
+        severity: .Low,
+        title: "a",
+        explanation: "b",
+        recommendation: "c",
+    })
+    let report = inspector.diagnostics.DiagnosticReport { generated_at_unix: 0i64, findings: findings }
+    assert health_score(Option.Some(report)) == 83u8
+
+    assert short_gpu_name("NVIDIA GeForce GTX 1050") == "GTX 1050"
+    assert short_gpu_name("AMD Radeon(TM) Vega 8 Graphics") == "Vega 8"
+    assert short_gpu_name("NVIDIA GeForce RTX 4070 Ti") == "RTX 4070 Ti"
+    assert page_glyph(.Dashboard) == .Home
+    assert page_glyph(.Network) == .Wifi
+    assert page_glyph(.Settings) == .Sliders
+}
+
+test "headless dashboard cpu and memory pages render" {
+    provide { std.sys.Clock.Fixed, inspector.platform.WinSys, inspector.platform.GpuNative, inspector.platform.StorageNative, inspector.platform.ProcessNative, inspector.platform.NetworkNative, inspector.platform.PowerNative, inspector.platform.ThermalNative, inspector.platform.CpuCoreNative, inspector.platform.ShellNative } {
+        let cpu = inspector.detect.cpu_info()
+        let machine = inspector.detect.machine_info()
+        let current_pid = inspector.platform.ProcessNative.current_pid()
+        let state = AppState.new(move cpu, current_pid, move machine)
+        let monitor = inspector.monitor.Monitor.new()
+        let snapshot = monitor.sample()
+        update_from_snapshot(mut state, move snapshot)
+        let pages: [Page; 11] = [.Dashboard, .Cpu, .Memory, .Gpu, .Storage, .Network, .Power, .Processes, .Diagnostics, .Reports, .Settings]
+        for page in pages {
+            state.page = page
+            let w = ui.Scene.open<Msg>(4096u64, 980.0, 620.0)
+            let shell = ui.FakeShell {}
+            let _ = w.step_with(state, mut shell, ui.OutlineText {}, draw_app)
+            assert w.rect_of(ui.key("root")).is_some()
+        }
+    }
+}
+
+
+
+
+
+
+
+
+
+
+
+test "alert snooze remaining seconds round up and expire" {
+    assert remaining_snooze_seconds(1000u64, 1000u64) == 0u64
+    assert remaining_snooze_seconds(1000u64, 999u64) == 0u64
+    assert remaining_snooze_seconds(1000u64, 1500u64) == 1u64
+    assert remaining_snooze_seconds(1000u64, 2000u64) == 1u64
+    assert remaining_snooze_seconds(1000u64, 91000u64) == 90u64
+    assert remaining_snooze_seconds(0u64, 900000u64) == 900u64
+}
+
+test "deep monitoring pages render with tree selection snooze and custom rules" {
+    provide { std.sys.Clock.Fixed, inspector.platform.WinSys, inspector.platform.GpuNative, inspector.platform.StorageNative, inspector.platform.ProcessNative, inspector.platform.NetworkNative, inspector.platform.PowerNative, inspector.platform.ThermalNative, inspector.platform.CpuCoreNative, inspector.platform.ShellNative } {
+        let cpu = inspector.detect.cpu_info()
+        let machine = inspector.detect.machine_info()
+        let current_pid = inspector.platform.ProcessNative.current_pid()
+        let state = AppState.new(move cpu, current_pid, move machine)
+        state.process_tree = true
+        state.protected_processes = "explorer.exe"
+        state.ignore_processes = "opencode-cli.exe"
+        state.alert_prefs = state.alert_prefs
+            .adjust_threshold(.Cpu, -10i32)
+            .adjust_seconds(.Temperature, 5i32)
+            .set_enabled(.Disk, false)
+        let monitor = inspector.monitor.Monitor.new()
+        let snapshot = monitor.sample()
+        update_from_snapshot(mut state, move snapshot)
+        let picked: Option<u32> = Option.None
+        for i in 0..state.process_rows.len() {
+            let pid = state.process_rows[i].pid
+            if picked.is_none() && process_selectable(state, pid) {
+                picked = Option.Some(pid)
+            }
+        }
+        match picked {
+            .Some(pid) => {
+                state.selected_process_pid = Option.Some(pid)
+                state.selected_pids.push(pid)
+            },
+            .None => {},
+        }
+        match state.snapshot {
+            .Some(snap) => {
+                state.alerts_snoozed_until_ms = snap.timestamp_ms + 90000u64
+            },
+            .None => {},
+        }
+        let pages: [Page; 11] = [.Cpu, .Memory, .Gpu, .Storage, .Network, .Power, .Processes, .Diagnostics, .Reports, .Settings, .Dashboard]
+        for page in pages {
+            state.page = page
+            let w = ui.Scene.open<Msg>(4096u64, 960.0, 548.0)
+            let shell = ui.FakeShell {}
+            let _ = w.step_with(state, mut shell, ui.OutlineText {}, draw_app)
+            assert w.rect_of(ui.key("root")).is_some()
+        }
+        state.page = .Processes
+        state.process_tree = false
+        rebuild_process_rows(mut state)
+        let w = ui.Scene.open<Msg>(4096u64, 960.0, 548.0)
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(state, mut shell, ui.OutlineText {}, draw_app)
+        assert w.rect_of(ui.key("root")).is_some()
+    }
+}
+
+
+test "narrow, high contrast, and mini monitor layouts render headlessly" {
+    provide { std.sys.Clock.Fixed, inspector.platform.WinSys, inspector.platform.GpuNative, inspector.platform.StorageNative, inspector.platform.ProcessNative, inspector.platform.NetworkNative, inspector.platform.PowerNative, inspector.platform.ThermalNative, inspector.platform.CpuCoreNative, inspector.platform.ShellNative } {
+        let cpu = inspector.detect.cpu_info()
+        let machine = inspector.detect.machine_info()
+        let current_pid = inspector.platform.ProcessNative.current_pid()
+        let state = AppState.new(move cpu, current_pid, move machine)
+        let monitor = inspector.monitor.Monitor.new()
+        let snapshot = monitor.sample()
+        update_from_snapshot(mut state, move snapshot)
+        // Small-screen layout: 800x560 logical (1024x768 at 125% roughly).
+        state.window_w = 800.0
+        state.window_h = 560.0
+        assert is_narrow_layout(state)
+        let pages: [Page; 11] = [.Dashboard, .Cpu, .Memory, .Gpu, .Storage, .Network, .Power, .Processes, .Diagnostics, .Reports, .Settings]
+        for page in pages {
+            state.page = page
+            let w = ui.Scene.open<Msg>(4096u64, 800.0, 560.0)
+            let shell = ui.FakeShell {}
+            let _ = w.step_with(state, mut shell, ui.OutlineText {}, draw_app)
+            assert w.rect_of(ui.key("root")).is_some()
+        }
+        // Narrow dashboard uses the compact health strip instead of the tall health card.
+        state.page = .Dashboard
+        let d = ui.Scene.open<Msg>(4096u64, 800.0, 560.0)
+        let dsh = ui.FakeShell {}
+        let _ = d.step_with(state, mut dsh, ui.OutlineText {}, draw_app)
+        assert d.rect_of(ui.key("root")).is_some()
+
+        // High contrast palette applies when forced, including all pages at the narrow size.
+        state.high_contrast = true
+        for page in pages {
+            state.page = page
+            let w = ui.Scene.open<Msg>(4096u64, 800.0, 560.0)
+            let shell = ui.FakeShell {}
+            let _ = w.step_with(state, mut shell, ui.OutlineText {}, draw_app)
+            assert w.rect_of(ui.key("root")).is_some()
+        }
+
+        // Mini monitor renders its own compact root.
+        state.mini_mode = true
+        state.page = .Processes
+        let m = ui.Scene.open<Msg>(4096u64, 468.0, 360.0)
+        let msh = ui.FakeShell {}
+        let _ = m.step_with(state, mut msh, ui.OutlineText {}, draw_app)
+        assert m.rect_of(ui.key("mini-root")).is_some()
+        assert m.rect_of(ui.key("root")).is_none()
+
+        // Back to the full window at the design size.
+        state.mini_mode = false
+        state.alerts_snoozed_until_ms = 0u64
+        state.window_w = 980.0
+        state.window_h = 620.0
+        let wide = ui.Scene.open<Msg>(4096u64, 980.0, 620.0)
+        let wsh = ui.FakeShell {}
+        state.page = .Diagnostics
+        let _ = wide.step_with(state, mut wsh, ui.OutlineText {}, draw_app)
+        assert wide.rect_of(ui.key("root")).is_some()
+        assert !is_narrow_layout(state)
+    }
+}
+
+

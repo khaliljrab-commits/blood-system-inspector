@@ -1,0 +1,16 @@
+/// FFI surface for the minimal process native shim (`native/process_win.c`).
+namespace inspector.platform
+
+pub shareable extern service ProcessNative {
+    fn refresh() -> i32 = "inspector_process_refresh";
+    fn count() -> i32 = "inspector_process_count";
+    fn pid(index: i32) -> u32 = "inspector_process_pid";
+    fn parent_pid(index: i32) -> u32 = "inspector_process_parent_pid";
+    fn thread_count(index: i32) -> u32 = "inspector_process_thread_count";
+    fn name(index: i32, @ptr buf: [u8], cap: u32) -> i32 = "inspector_process_name";
+    fn path(index: i32, @ptr buf: [u8], cap: u32) -> i32 = "inspector_process_path";
+    fn memory(index: i32, mut working_set: u64, mut private_bytes: u64) -> i32 = "inspector_process_memory";
+    fn cpu_time(index: i32, mut ticks: u64) -> i32 = "inspector_process_cpu_time";
+    fn current_pid() -> u32 = "inspector_current_pid";
+    fn terminate(pid: u32) -> u32 = "inspector_process_terminate";
+}

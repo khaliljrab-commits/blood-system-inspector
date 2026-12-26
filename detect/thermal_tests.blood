@@ -1,0 +1,17 @@
+namespace inspector.detect
+
+test "cpu temperature validation bounds" {
+    assert valid_cpu_temperature(56.5) == Option.Some(56.5)
+    assert valid_cpu_temperature(-20.0).is_none()
+    assert valid_cpu_temperature(150.0).is_none()
+    assert valid_cpu_temperature(-50.0).is_none()
+}
+
+test "real acpi thermal zone reading is plausible when exposed" {
+    provide { inspector.platform.ThermalNative } {
+        match cpu_temperature() {
+            .Some(celsius) => assert celsius > -20.0 && celsius < 150.0,
+            .None => assert cpu_temperature().is_none(),
+        }
+    }
+}

@@ -1,0 +1,46 @@
+/// Shared export-folder resolution and timestamped report history writing.
+namespace inspector.reports
+
+/// Named inputs for writing a timestamped export file.
+pub struct ExportRequest {
+    pub text: str
+    pub folder: str
+    pub stamp: str
+    pub ext: str
+}
+
+/// Uses the configured folder when non-empty, otherwise the user profile folder.
+pub fn resolve_report_folder(folder: str, user_profile: Option<str>) -> str {
+    let base = folder.trim()
+    if !base.is_empty() {
+        return base.clone()
+    }
+    match user_profile {
+        .Some(profile) => profile.trim().clone(),
+        .None => "",
+    }
+}
+
+/// Writes a timestamped history file into the resolved folder (created if needed).
+pub fn export_report_to(request: ExportRequest) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let resolved = resolve_report_folder(request.folder, std.sys.Env.var("USERPROFILE"))
+    let target_dir = if resolved.is_empty() {
+        "."
+    } else {
+        resolved
+    }
+    if target_dir != "." {
+        std.sys.Fs.make_dir_all(target_dir)?
+    }
+    let path = std.text.with_capacity(target_dir.len + 96u64)
+    path.push(target_dir)
+    if !target_dir.ends_with("\\") && !target_dir.ends_with("/") {
+        path.push("\\")
+    }
+    path.push("BloodSystemInspector-report-")
+    path.push(request.stamp)
+    path.push(".")
+    path.push(request.ext)
+    std.sys.write_text(path, request.text)?
+    path
+}

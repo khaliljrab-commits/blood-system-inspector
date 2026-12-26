@@ -1,0 +1,85 @@
+namespace inspector.logging
+
+priv fn empty_snapshot() -> inspector.monitor.SystemSnapshot {
+    inspector.monitor.SystemSnapshot {
+        timestamp_ms: 12345u64,
+        elapsed_ms: 1000u64,
+        cpu: inspector.monitor.CpuReading {
+            usage_percent: Option.Some(42.5),
+            current_mhz: Option.Some(2100u32),
+            max_mhz: Option.Some(2100u32),
+            temperature_c: Option.Some(61.25),
+        },
+        per_core_cpu: Vec.with_capacity<f32>(0u64),
+        memory: Option.Some(inspector.detect.MemoryInfo {
+            total_bytes: 16000000000u64,
+            available_bytes: 6000000000u64,
+            used_bytes: 10000000000u64,
+            usage_percent: 62.5,
+        }),
+        power: Option.Some(inspector.detect.PowerInfo {
+            ac_online: Option.Some(true),
+            battery_present: true,
+            battery_percent: Option.Some(87u8),
+            charging: Option.Some(false),
+            battery_time_seconds: Option.Some(7200u64),
+            design_capacity_mwh: Option.Some(50000u64),
+            full_charge_capacity_mwh: Option.Some(47000u64),
+            current_capacity_mwh: Option.Some(41000u64),
+            health_percent: Option.Some(94.0),
+            cycle_count: Option.Some(200u32),
+            voltage_mv: Option.Some(12000u32),
+            rate_mw: Option.Some(-9000i32),
+        }),
+        network: Vec.with_capacity<inspector.monitor.NetworkReading>(0u64),
+        gpus: Vec.with_capacity<inspector.monitor.GpuReading>(0u64),
+        drives: Vec.with_capacity<inspector.monitor.DriveReading>(0u64),
+        processes: Vec.with_capacity<inspector.detect.ProcessInfo>(0u64),
+    }
+}
+
+test "csv header and row have matching column counts" {
+    let header = csv_header()
+    assert header.ends_with("\n")
+    let header_clean = header.trim()
+    let columns = header_clean.split(",")
+    assert columns.len() == 19u64
+    assert columns[0] == "timestamp_ms"
+    assert columns[1] == "unix_seconds"
+    assert columns[3] == "cpu_percent"
+    assert columns[18] == "finding_count"
+
+    let snapshot = empty_snapshot()
+    let row = csv_row(snapshot, 1798216566i64, 2u64, 3u64)
+    let fields = row.split(",")
+    assert fields.len() == columns.len()
+    assert fields[0] == "12345"
+    assert fields[1] == "1798216566"
+    assert fields[2] == "12"
+    assert fields[3] == "42.5"
+    assert fields[4] == "61.3"
+    assert fields[5] == "62.5"
+    assert fields[7].is_empty()
+    assert fields[10].is_empty()
+    assert fields[15] == "87"
+    assert fields[16] == "-9000"
+    assert fields[17] == "2"
+    assert fields[18] == "3"
+}
+
+test "csv row leaves unavailable values empty" {
+    let snapshot = empty_snapshot()
+    snapshot.cpu.usage_percent = Option.None
+    snapshot.cpu.temperature_c = Option.None
+    snapshot.memory = Option.None
+    snapshot.power = Option.None
+    let row = csv_row(snapshot, 0i64, 0u64, 0u64)
+    let fields = row.split(",")
+    assert fields.len() == 19u64
+    assert fields[3].is_empty()
+    assert fields[4].is_empty()
+    assert fields[5].is_empty()
+    assert fields[15].is_empty()
+    assert fields[17] == "0"
+}
+

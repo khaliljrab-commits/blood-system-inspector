@@ -1,0 +1,34 @@
+namespace inspector.detect
+
+test "memory component math" {
+    let info = memory_from_components(1000u64, 400u64)
+    assert info.total_bytes == 1000u64
+    assert info.available_bytes == 400u64
+    assert info.used_bytes == 600u64
+    let delta = info.usage_percent - 60.0
+    assert delta > -0.001 && delta < 0.001
+}
+
+test "memory component clamps invalid and zero totals" {
+    let over = memory_from_components(100u64, 250u64)
+    assert over.available_bytes == 100u64
+    assert over.used_bytes == 0u64
+    assert over.usage_percent == 0.0
+    let zero = memory_from_components(0u64, 0u64)
+    assert zero.usage_percent == 0.0
+    assert zero.used_bytes == 0u64
+}
+
+test "real memory detection" {
+    provide { inspector.platform.WinSys } {
+        match memory_info() {
+            .Some(info) => {
+                assert info.total_bytes > 0u64
+                assert info.available_bytes <= info.total_bytes
+                assert info.used_bytes == info.total_bytes - info.available_bytes
+                assert info.usage_percent >= 0.0 && info.usage_percent <= 100.0
+            },
+            .None => assert false,
+        }
+    }
+}

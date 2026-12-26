@@ -1,0 +1,1053 @@
+/// UI runner: wraps `ui.app.Runner.next` with a recurring timer that drains
+/// live monitor snapshots from a bounded channel.
+namespace inspector.app
+
+priv fn push_history(mut history: Vec<f32>, value: f32) {
+    if history.len() >= HISTORY_LEN {
+        let _ = history.remove(0u64) ?? 0.0f32
+    }
+    history.push(value)
+}
+
+priv fn collect_top_memory(processes: [inspector.detect.ProcessInfo], limit: u64) -> Vec<TopProcess> {
+    let out = Vec.with_capacity<TopProcess>(limit)
+    for _ in 0..limit {
+        let best_index: u64 = processes.len()
+        let best_mem: f64 = -1.0
+        for i in 0..processes.len() {
+            let process = processes[i]
+            match process.working_set_bytes {
+                .Some(bytes) => {
+                    let already = false
+                    for chosen in out {
+                        if chosen.pid == process.pid {
+                            already = true
+                        }
+                    }
+                    let mem = bytes.to_f64()
+                    if !already && mem > best_mem {
+                        best_mem = mem
+                        best_index = i
+                    }
+                },
+                .None => {},
+            }
+        }
+        if best_index >= processes.len() {
+            break
+        }
+        let picked = processes[best_index]
+        let working_set = match picked.working_set_bytes {
+            .Some(bytes) => bytes,
+            .None => 0u64,
+        }
+        let mem_percent = match picked.memory_percent {
+            .Some(percent) => percent,
+            .None => 0.0,
+        }
+        out.push(TopProcess {
+            pid: picked.pid,
+            name: picked.name.clone(),
+            memory_percent: mem_percent,
+            working_set_bytes: working_set,
+        })
+    }
+    out
+}
+
+priv fn primary_gpu_index(gpus: [inspector.monitor.GpuReading]) -> u64 {
+    let best_ix: u64 = 0u64
+    let best_vram: u64 = 0u64
+    for i in 0..gpus.len() {
+        if gpus[i].dedicated_video_memory_bytes > best_vram {
+            best_vram = gpus[i].dedicated_video_memory_bytes
+            best_ix = i
+        }
+    }
+    best_ix
+}
+
+priv fn refresh_diagnostics(mut s: AppState) needs { std.sys.Clock } {
+    match s.snapshot {
+        .Some(snapshot) => {
+            let now_unix = std.time.wall_ns() / 1000000000i64
+            let thresholds = inspector.diagnostics.DiagnosticThresholds.for_profile(s.threshold_profile)
+            let report = inspector.diagnostics.diagnose_with_ignores(snapshot, now_unix, thresholds, s.ignore_processes)
+            let text = inspector.reports.render(report, s.cpu, s.machine, snapshot)
+            s.report = Option.Some(report)
+            s.report_text = text
+        },
+        .None => {},
+    }
+}
+
+priv fn rebuild_process_rows(mut s: AppState) {
+    match s.snapshot {
+        .Some(snapshot) => {
+            let rows = inspector.detect.search_processes(snapshot.processes, s.process_query)
+            match s.process_sort {
+                .Cpu => inspector.detect.sort_processes_by_cpu(mut rows),
+                .Memory => inspector.detect.sort_processes_by_memory(mut rows),
+            }
+            let row_count = rows.len()
+            if s.process_tree {
+                let (order, layout_depths) = inspector.detect.process_tree_layout(rows)
+                let ordered = Vec.with_capacity<inspector.detect.ProcessInfo>(row_count)
+                for ix in order {
+                    ordered.push(inspector.detect.clone_process_info(rows[ix]))
+                }
+                s.process_rows = ordered
+                s.process_depths = layout_depths
+            } else {
+                s.process_rows = rows
+                let flat = Vec.with_capacity<u32>(row_count)
+                for _ in 0..row_count {
+                    flat.push(0u32)
+                }
+                s.process_depths = flat
+            }
+            s.process_total = snapshot.processes.len()
+            let pages = if row_count == 0u64 { 1u64 } else { (row_count + PROCESS_PAGE_SIZE - 1u64) / PROCESS_PAGE_SIZE }
+            if s.process_page >= pages {
+                s.process_page = pages - 1u64
+            }
+            let kept = Vec.with_capacity<u32>(s.selected_pids.len())
+            for i in 0..s.selected_pids.len() {
+                let pid = s.selected_pids[i]
+                let alive = false
+                for process in snapshot.processes {
+                    if process.pid == pid {
+                        alive = true
+                    }
+                }
+                if alive {
+                    kept.push(pid)
+                }
+            }
+            s.selected_pids = kept
+            match s.selected_process_pid {
+                .Some(pid) => {
+                    if inspector.detect.find_process(snapshot.processes, pid).is_none() {
+                        s.selected_process_pid = Option.None
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {
+            s.process_rows = Vec.with_capacity<inspector.detect.ProcessInfo>(0u64)
+            s.process_depths = Vec.with_capacity<u32>(0u64)
+            s.process_total = 0u64
+            s.process_page = 0u64
+            s.selected_pids = Vec.with_capacity<u32>(0u64)
+            s.selected_process_pid = Option.None
+        },
+    }
+}
+
+priv fn clamp_hist(value: f64, high: f64) -> f32 {
+    let clamped: f64 = if value < 0.0 {
+        0.0
+    } else if value > high {
+        high
+    } else {
+        value
+    }
+    clamped.to_f32()
+}
+
+priv fn update_from_snapshot(mut s: AppState, move snapshot: inspector.monitor.SystemSnapshot) needs { std.sys.Clock, inspector.platform.ShellNative } {
+    match snapshot.cpu.usage_percent {
+        .Some(percent) => push_history(mut s.cpu_history, percent.to_f32()),
+        .None => {},
+    }
+    match snapshot.cpu.temperature_c {
+        .Some(value) => push_history(mut s.cpu_temp_history, clamp_hist(value, 120.0)),
+        .None => {},
+    }
+    match snapshot.memory {
+        .Some(memory) => push_history(mut s.memory_history, memory.usage_percent.to_f32()),
+        .None => {},
+    }
+    if snapshot.gpus.len() > 0u64 {
+        let gpu_ix = primary_gpu_index(snapshot.gpus)
+        match snapshot.gpus[gpu_ix].utilization_percent {
+            .Some(percent) => push_history(mut s.gpu_history, percent.to_f32()),
+            .None => {},
+        }
+        match snapshot.gpus[gpu_ix].temperature_c {
+            .Some(temp) => push_history(mut s.gpu_temp_history, clamp_hist(temp, 120.0)),
+            .None => {},
+        }
+    }
+    match primary_network_index(snapshot.network) {
+        .Some(net_ix) => {
+            let adapter = snapshot.network[net_ix]
+            // Only record a sample when the sensor reported both directions; never invent zeros.
+            match adapter.download_bps {
+                .Some(down_rate) => match adapter.upload_bps {
+                    .Some(up_rate) => {
+                        push_history(mut s.network_down_history, clamp_hist(down_rate / 1048576.0, 10000.0))
+                        push_history(mut s.network_up_history, clamp_hist(up_rate / 1048576.0, 10000.0))
+                    },
+                    .None => {},
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    match snapshot.power {
+        .Some(power) => {
+            if power.battery_present {
+                match power.battery_percent {
+                    .Some(percent) => push_history(mut s.battery_history, percent.to_f32()),
+                    .None => {},
+                }
+                match power.rate_mw {
+                    .Some(rate) => {
+                        let discharge_w: f64 = if rate < 0i32 { (0i32 - rate).to_f64() / 1000.0 } else { 0.0 }
+                        push_history(mut s.battery_discharge_history, clamp_hist(discharge_w, 1000.0))
+                    },
+                    .None => {},
+                }
+            }
+        },
+        .None => {},
+    }
+    s.top_memory = collect_top_memory(snapshot.processes, 5u64)
+
+    let snoozed = s.alerts_snoozed_until_ms > snapshot.timestamp_ms
+    let raised: Vec<inspector.alerts.AlertRecord> = if s.alerts_enabled && !snoozed {
+        s.alert_engine.evaluate(snapshot, s.alert_prefs)
+    } else {
+        s.alert_engine.reset()
+        Vec.with_capacity<inspector.alerts.AlertRecord>(0u64)
+    }
+    s.snapshot = Option.Some(snapshot)
+    refresh_diagnostics(mut s)
+    rebuild_process_rows(mut s)
+    if raised.len() > 0u64 {
+        s.alerts_banner_dismissed = false
+        let summary = inspector.alerts.notification_summary(raised)
+        let worst: inspector.diagnostics.Severity = .Low
+        for record in raised {
+            if record.severity.rank() > worst.rank() {
+                worst = record.severity
+            }
+        }
+        let _ = inspector.alerts.send_desktop_alert("Blood System Inspector", summary, worst)
+    }
+}
+
+priv fn find_process_name(s: AppState, pid: u32) -> str {
+    match s.snapshot {
+        .Some(snapshot) => {
+            for process in snapshot.processes {
+                if process.pid == pid {
+                    return process.name.clone()
+                }
+            }
+        },
+        .None => {},
+    }
+    "Unknown process"
+}
+
+priv fn persist_settings(s: AppState) -> bool needs { std.sys.Fs, std.sys.Env } {
+    try {
+        inspector.settings.save(inspector.settings.AppSettings {
+            threshold_profile: s.threshold_profile,
+            sample_interval: s.sample_interval,
+            ignore_processes: s.ignore_processes.clone(),
+            protected_processes: s.protected_processes.clone(),
+            report_dir: s.report_dir.clone(),
+            alerts_enabled: s.alerts_enabled,
+            close_to_tray: s.close_to_tray,
+            high_contrast: s.high_contrast,
+            alert_prefs: s.alert_prefs,
+        })?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn effective_report_folder(s: AppState) -> str needs { std.sys.Env } {
+    let resolved = inspector.reports.resolve_report_folder(s.report_dir, std.sys.Env.var("USERPROFILE"))
+    if resolved.is_empty() {
+        "."
+    } else {
+        resolved
+    }
+}
+
+priv fn save_export_copy(text: str, folder: str, ext: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, inspector.platform.ShellNative } {
+    let stamp = inspector.logging.local_stamp()
+    try {
+        let request = inspector.reports.ExportRequest {
+            text: text.clone(),
+            folder: folder.clone(),
+            stamp: stamp,
+            ext: ext.clone(),
+        }
+        Option.Some(inspector.reports.export_report_to(request)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+}
+
+priv fn save_report_now(mut s: AppState) needs { std.sys.Fs, std.sys.Env, inspector.platform.ShellNative } {
+    let saved: Option<str> = try {
+        Option.Some(inspector.reports.save_report_to(s.report_text, s.report_dir)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+    match saved {
+        .Some(path) => {
+            let _ = save_export_copy(s.report_text, s.report_dir, "txt")
+            let p = path
+            s.report_status = Option.Some("Report saved to ${p} (plus a timestamped copy)")
+        },
+        .None => s.report_status = Option.Some("Could not save report"),
+    }
+}
+
+priv fn save_export_now(mut s: AppState, html: bool) needs { std.sys.Fs, std.sys.Env, inspector.platform.ShellNative } {
+    let content: Option<str> = match s.report {
+        .Some(report) => match s.snapshot {
+            .Some(snapshot) => if html {
+                Option.Some(inspector.reports.render_html(report, s.cpu, s.machine, snapshot))
+            } else {
+                Option.Some(inspector.reports.render_json(report, s.cpu, s.machine, snapshot))
+            },
+            .None => Option.None,
+        },
+        .None => Option.None,
+    }
+    match content {
+        .Some(text) => {
+            let ext = if html { "html" } else { "json" }
+            let saved = save_export_copy(text, s.report_dir, ext)
+            match saved {
+                .Some(path) => {
+                    let p = path
+                    let kind = if html { "HTML" } else { "JSON" }
+                    s.report_status = Option.Some("${kind} report saved to ${p}")
+                },
+                .None => s.report_status = Option.Some("Could not save the export report"),
+            }
+        },
+        .None => s.report_status = Option.Some("Report is not ready yet"),
+    }
+}
+
+priv fn copy_report_now(mut s: AppState) needs { inspector.platform.ShellNative } {
+    if s.report_text.is_empty() {
+        s.report_status = Option.Some("Report is not ready yet")
+        return
+    }
+    let ok = false
+    provide { std.mem.Arena } {
+        let copied: Option<bool> = try {
+            let text_c = std.ffi.CStr.from_str(s.report_text)?
+            Option.Some(inspector.platform.ShellNative.clipboard_set(text_c) != 0i32)
+        } catch {
+            std.Malformed { .. } => Option.None,
+        }
+        match copied {
+            .Some(value) => ok = value,
+            .None => {},
+        }
+    }
+    s.report_status = Option.Some(if ok { "Report copied to clipboard" } else { "Could not copy report to clipboard" })
+}
+
+priv fn open_report_folder_now(mut s: AppState) needs { std.sys.Fs, std.sys.Env, inspector.platform.ShellNative } {
+    let folder = effective_report_folder(s)
+    let made = true
+    if folder != "." {
+        made = try {
+            std.sys.Fs.make_dir_all(folder)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+    let opened = false
+    if made {
+        provide { std.mem.Arena } {
+            let result: Option<bool> = try {
+                let folder_c = std.ffi.CStr.from_str(folder)?
+                Option.Some(inspector.platform.ShellNative.open_folder(folder_c) != 0i32)
+            } catch {
+                std.Malformed { .. } => Option.None,
+            }
+            match result {
+                .Some(value) => opened = value,
+                .None => {},
+            }
+        }
+    }
+    s.report_status = Option.Some(if opened { "Opened report folder ${folder}" } else { "Could not open report folder ${folder}" })
+}
+
+priv fn toggle_logging_now(mut s: AppState) needs { std.sys.Fs, std.sys.Env, inspector.platform.ShellNative } {
+    if s.logging_active {
+        s.logging_active = false
+        let rows = s.log_rows
+        let path = match s.log_path {
+            .Some(p) => p.clone(),
+            .None => "",
+        }
+        s.log_status = Option.Some("Logging stopped: ${rows} rows saved to ${path}")
+    } else {
+        let stamp = inspector.logging.local_stamp()
+        let started: Option<str> = try {
+            Option.Some(inspector.logging.begin_session(stamp)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        match started {
+            .Some(path) => {
+                let shown = path.clone()
+                s.logging_active = true
+                s.log_path = Option.Some(path)
+                s.log_rows = 0u64
+                s.log_status = Option.Some("Logging to ${shown}")
+            },
+            .None => s.log_status = Option.Some("Could not start logging"),
+        }
+    }
+}
+
+priv fn append_log_row(mut s: AppState) needs { std.sys.Clock, inspector.platform.ShellNative } {
+    if !s.logging_active {
+        return
+    }
+    let path_opt: Option<str> = match s.log_path {
+        .Some(path) => Option.Some(path.clone()),
+        .None => Option.None,
+    }
+    match path_opt {
+        .Some(path) => match s.snapshot {
+            .Some(snapshot) => {
+                if s.log_rows >= inspector.logging.MAX_SESSION_ROWS {
+                    s.logging_active = false
+                    s.log_status = Option.Some("Logging stopped: row limit reached (${path})")
+                    return
+                }
+                let unix_seconds = std.time.wall_ns() / 1000000000i64
+                let alerts_count = s.alert_engine.active.len()
+                let findings = match s.report {
+                    .Some(report) => report.findings.len(),
+                    .None => 0u64,
+                }
+                let row = inspector.logging.csv_row(snapshot, unix_seconds, alerts_count, findings)
+                if inspector.logging.append_row(path, row) {
+                    s.log_rows += 1u64
+                } else {
+                    s.logging_active = false
+                    s.log_status = Option.Some("Logging stopped: could not write ${path}")
+                }
+            },
+            .None => {},
+        },
+        .None => {},
+    }
+}
+
+priv fn process_selectable(s: AppState, pid: u32) -> bool {
+    if pid <= 4u32 || pid == s.current_pid {
+        return false
+    }
+    match s.snapshot {
+        .Some(snapshot) => {
+            for process in snapshot.processes {
+                if process.pid == pid {
+                    return !inspector.detect.process_name_in_list(process.name, s.protected_processes)
+                }
+            }
+        },
+        .None => {},
+    }
+    false
+}
+
+priv fn snooze_alerts(mut s: AppState, minutes: u32) {
+    let now_ms: u64 = match s.snapshot {
+        .Some(snapshot) => snapshot.timestamp_ms,
+        .None => 0u64,
+    }
+    let message: str = if minutes == 0u32 {
+        s.alerts_snoozed_until_ms = 0u64
+        "Alert snooze cleared"
+    } else {
+        s.alerts_snoozed_until_ms = now_ms + minutes.to_u64() * 60000u64
+        let text = std.text.show(minutes)
+        "Alerts snoozed for ${text} min"
+    }
+    s.alert_engine.reset()
+    s.alerts_banner_dismissed = false
+    s.diagnostics_status = Option.Some(message.clone())
+    s.settings_status = Option.Some(message)
+}
+
+/// Switches between the full window and the compact always-on-top mini monitor.
+/// Window geometry is handled natively; this only tracks the UI mode and status text.
+priv fn toggle_mini_mode(mut s: AppState) needs { inspector.platform.ShellNative } {
+    let enable = !s.mini_mode
+    let code: i32 = if enable { 1i32 } else { 0i32 }
+    if inspector.platform.ShellNative.set_mini_mode(code) != 0i32 {
+        s.mini_mode = enable
+        let message: str = if enable {
+            "Mini monitor mode - always on top (Esc or Ctrl+M returns to the full window)"
+        } else {
+            "Full window restored"
+        }
+        s.settings_status = Option.Some(message)
+    } else {
+        s.settings_status = Option.Some("Mini monitor mode is unavailable in this session")
+    }
+}
+
+priv fn update_tray_tip(s: AppState) needs { inspector.platform.ShellNative } {
+    let alerts = s.alert_engine.active.len()
+    let tip: str = if alerts > 0u64 {
+        let count_text = std.text.show(alerts)
+        "Blood System Inspector - ${count_text} alert(s) active"
+    } else {
+        match s.snapshot {
+            .Some(snapshot) => match snapshot.cpu.usage_percent {
+                .Some(cpu) => {
+                    let cpu_text = fmt_percent(cpu)
+                    let mem_part: str = match snapshot.memory {
+                        .Some(memory) => {
+                            let mem_text = fmt_percent(memory.usage_percent)
+                            " - RAM ${mem_text}"
+                        },
+                        .None => "",
+                    }
+                    "Blood System Inspector - CPU ${cpu_text}${mem_part}"
+                },
+                .None => "Blood System Inspector - monitoring",
+            },
+            .None => "Blood System Inspector - starting",
+        }
+    }
+    provide { std.mem.Arena } {
+        let _ = try {
+            let tip_c = std.ffi.CStr.from_str(tip)?
+            inspector.platform.ShellNative.tray_tip(tip_c)
+        } catch {
+            std.Malformed { .. } => 0i32,
+        }
+    }
+}
+
+priv fn handle_msg(
+    mut s: AppState,
+    move msg: Msg,
+    mut cmds: ui.Cmds<Msg>,
+    channel: std.sync.Channel<inspector.monitor.SystemSnapshot>,
+    interval_ms: std.sync.Atomic<u64>,
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, inspector.platform.ProcessNative, inspector.platform.ShellNative } {
+    match msg {
+        .SelectPage(page) => {
+            s.page = page
+            s.nav_epoch += 1u64
+        },
+        .MonitorTick => {
+            let latest: Option<inspector.monitor.SystemSnapshot> = Option.None
+            let keep = true
+            while keep {
+                match channel.try_recv() {
+                    .Ok(snapshot) => latest = Option.Some(snapshot.clone()),
+                    .Err(.Empty) => keep = false,
+                    .Err(.Closed) => keep = false,
+                }
+            }
+            match latest {
+                .Some(snapshot) => {
+                    update_from_snapshot(mut s, move snapshot)
+                    if s.logging_active {
+                        append_log_row(mut s)
+                    }
+                },
+                .None => {},
+            }
+            // Windows contrast themes can change while the app is running; poll once per tick.
+            s.system_high_contrast = inspector.platform.ShellNative.high_contrast_active() != 0i32
+            if s.tray_active {
+                update_tray_tip(s)
+                if inspector.platform.ShellNative.tray_exit_requested() != 0i32 {
+                    cmds.quit()
+                }
+                let snooze_minutes = inspector.platform.ShellNative.tray_snooze_minutes()
+                if snooze_minutes > 0i32 {
+                    snooze_alerts(mut s, snooze_minutes.to_u32())
+                }
+                if inspector.platform.ShellNative.tray_mini_requested() != 0i32 {
+                    toggle_mini_mode(mut s)
+                }
+            }
+        },
+        .SetProcessQuery(text) => {
+            s.process_query = move text
+            s.process_page = 0u64
+            rebuild_process_rows(mut s)
+        },
+        .SetProcessSort(sort) => {
+            s.process_sort = sort
+            s.process_page = 0u64
+            rebuild_process_rows(mut s)
+        },
+        .ProcessPagePrev => {
+            if s.process_page > 0u64 {
+                s.process_page -= 1u64
+            }
+        },
+        .ProcessPageNext => {
+            let page_count = if s.process_rows.len() == 0u64 {
+                1u64
+            } else {
+                (s.process_rows.len() + PROCESS_PAGE_SIZE - 1u64) / PROCESS_PAGE_SIZE
+            }
+            if s.process_page + 1u64 < page_count {
+                s.process_page += 1u64
+            }
+        },
+        .RequestTerminate(pid) => {
+            if pid <= 4u32 || pid == s.current_pid {
+                s.termination_status = Option.Some("Refused: protected process")
+            } else {
+                let name = find_process_name(s, pid)
+                if inspector.detect.process_name_in_list(name, s.protected_processes) {
+                    s.termination_status = Option.Some("Refused: ${name} is on the protected list")
+                } else {
+                    let pids = Vec.with_capacity<u32>(1u64)
+                    pids.push(pid)
+                    let pid_text = std.text.show(pid)
+                    s.pending_termination = Option.Some(PendingTermination { pids, label: "${name} (PID ${pid_text})" })
+                    s.termination_status = Option.None
+                }
+            }
+        },
+        .RequestTerminateSelected => {
+            let pids = Vec.with_capacity<u32>(s.selected_pids.len())
+            let label = std.text.with_capacity(96u64)
+            let count = 0u64
+            for i in 0..s.selected_pids.len() {
+                let pid = s.selected_pids[i]
+                let name = find_process_name(s, pid)
+                let blocked = pid <= 4u32 || pid == s.current_pid || inspector.detect.process_name_in_list(name, s.protected_processes)
+                if !blocked {
+                    if count > 0u64 {
+                        label.push(", ")
+                    }
+                    if count < 4u64 {
+                        label.push(name)
+                        label.push(" (")
+                        label.push(std.text.show(pid))
+                        label.push(")")
+                    }
+                    pids.push(pid)
+                    count += 1u64
+                }
+            }
+            if pids.len() == 0u64 {
+                s.termination_status = Option.Some("No selectable processes chosen")
+            } else {
+                if count > 4u64 {
+                    label.push(" and ")
+                    label.push(std.text.show(count - 4u64))
+                    label.push(" more")
+                }
+                s.pending_termination = Option.Some(PendingTermination { pids, label })
+                s.termination_status = Option.None
+            }
+        },
+        .ConfirmTerminate => {
+            let pending: Option<PendingTermination> = std.mem.take(mut s.pending_termination)
+            match pending {
+                .Some(target) => {
+                    let total = target.pids.len()
+                    let ok = 0u64
+                    let failed = 0u64
+                    let last_label: str = ""
+                    for i in 0..target.pids.len() {
+                        let result = inspector.detect.terminate_process(target.pids[i], true)
+                        if result == .Terminated {
+                            ok += 1u64
+                        } else {
+                            failed += 1u64
+                        }
+                        last_label = result.label()
+                    }
+                    if total == 1u64 {
+                        s.termination_status = Option.Some("${last_label}: ${target.label}")
+                    } else {
+                        let total_text = std.text.show(total)
+                        let ok_text = std.text.show(ok)
+                        let failed_text = std.text.show(failed)
+                        s.termination_status = Option.Some("Ended ${ok_text} of ${total_text} selected process(es); ${failed_text} refused or failed")
+                    }
+                    s.selected_pids = Vec.with_capacity<u32>(0u64)
+                },
+                .None => {},
+            }
+        },
+        .CancelTerminate => {
+            s.pending_termination = Option.None
+        },
+        .SetThresholdProfile(profile) => {
+            s.threshold_profile = profile
+            refresh_diagnostics(mut s)
+            let ok = persist_settings(s)
+            s.settings_status = Option.Some(if ok { "Diagnostic profile saved" } else { "Applied for this session only - settings could not be saved" })
+        },
+        .SetSampleInterval(interval) => {
+            s.sample_interval = interval
+            interval_ms.store(interval.millis(), std.sync.Ordering.Relaxed)
+            let ok = persist_settings(s)
+            s.settings_status = Option.Some(if ok { "Sample interval saved - active from the next sample" } else { "Applied for this session only - settings could not be saved" })
+        },
+        .SetIgnoreProcesses(text) => {
+            s.ignore_processes = text
+        },
+        .ApplyIgnoreProcesses => {
+            let cleaned = s.ignore_processes.trim().clone()
+            s.ignore_processes = cleaned
+            refresh_diagnostics(mut s)
+            let ok = persist_settings(s)
+            s.settings_status = Option.Some(if ok { "Ignore list saved and diagnostics refreshed" } else { "Applied for this session only - settings could not be saved" })
+        },
+        .SetReportDir(text) => {
+            s.report_dir = text
+        },
+        .ApplyReportDir => {
+            let cleaned = s.report_dir.trim().clone()
+            s.report_dir = cleaned
+            let ok = persist_settings(s)
+            s.settings_status = Option.Some(if ok { "Report folder saved" } else { "Applied for this session only - settings could not be saved" })
+        },
+        .SaveReport => save_report_now(mut s),
+        .SaveReportHtml => save_export_now(mut s, true),
+        .SaveReportJson => save_export_now(mut s, false),
+        .CopyReport => copy_report_now(mut s),
+        .OpenReportFolder => open_report_folder_now(mut s),
+        .SetAlertsEnabled(enabled) => {
+            s.alerts_enabled = enabled
+            s.alerts_snoozed_until_ms = 0u64
+            if !enabled {
+                s.alert_engine.reset()
+                s.alerts_banner_dismissed = false
+            }
+            let ok = persist_settings(s)
+            let label: str = if enabled { "Alerts enabled" } else { "Alerts paused" }
+            let label_copy = label.clone()
+            s.settings_status = Option.Some(if ok { label } else { "Applied for this session only - settings could not be saved" })
+            s.diagnostics_status = Option.Some(label_copy)
+        },
+        .DismissAlerts => {
+            s.alerts_banner_dismissed = true
+        },
+        .ClearAlertHistory => {
+            s.alert_engine.clear_history()
+            s.diagnostics_status = Option.Some("Alert history cleared")
+        },
+        .IgnoreFindingProcess(name) => {
+            if inspector.diagnostics.process_name_matches_ignore(name, s.ignore_processes) {
+                s.diagnostics_status = Option.Some("${name} is already in the ignore list")
+            } else {
+                let cleaned = name.trim().clone()
+                let existing = s.ignore_processes.trim().clone()
+                if existing.is_empty() {
+                    s.ignore_processes = cleaned.clone()
+                } else {
+                    s.ignore_processes = "${existing}, ${cleaned}"
+                }
+                refresh_diagnostics(mut s)
+                let ok = persist_settings(s)
+                s.diagnostics_status = Option.Some(if ok { "Ignored ${cleaned}; saved to settings" } else { "Ignored ${cleaned} for this session" })
+            }
+        },
+        .ToggleLogging => toggle_logging_now(mut s),
+        .ResetSettings => {
+            s.threshold_profile = .Balanced
+            s.sample_interval = .OneSecond
+            interval_ms.store(1000u64, std.sync.Ordering.Relaxed)
+            s.ignore_processes = ""
+            s.protected_processes = ""
+            s.report_dir = ""
+            s.alerts_enabled = true
+            s.alert_engine.reset()
+            s.alerts_banner_dismissed = false
+            s.alerts_snoozed_until_ms = 0u64
+            s.alert_prefs = inspector.settings.AlertPreferences {}
+            s.high_contrast = false
+            s.system_high_contrast = inspector.platform.ShellNative.high_contrast_active() != 0i32
+            s.process_tree = false
+            s.selected_pids = Vec.with_capacity<u32>(0u64)
+            s.selected_process_pid = Option.None
+            refresh_diagnostics(mut s)
+            rebuild_process_rows(mut s)
+            let ok = persist_settings(s)
+            s.settings_status = Option.Some(if ok { "Settings reset to defaults" } else { "Reset for this session only - settings could not be saved" })
+        },
+        .OpenDataFolder => {
+            let dir = inspector.settings.data_dir()
+            let made = true
+            made = try {
+                std.sys.Fs.make_dir_all(dir)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            let opened = false
+            if made {
+                provide { std.mem.Arena } {
+                    let result: Option<bool> = try {
+                        let dir_c = std.ffi.CStr.from_str(dir)?
+                        Option.Some(inspector.platform.ShellNative.open_folder(dir_c) != 0i32)
+                    } catch {
+                        std.Malformed { .. } => Option.None,
+                    }
+                    match result {
+                        .Some(value) => opened = value,
+                        .None => {},
+                    }
+                }
+            }
+            s.settings_status = Option.Some(if opened { "Opened data folder ${dir}" } else { "Could not open data folder ${dir}" })
+        },
+        .WindowCloseRequested => {
+            if s.close_to_tray && s.tray_active {
+                inspector.platform.ShellNative.hide_window()
+                s.settings_status = Option.Some("Still monitoring in the tray - right-click the tray icon to exit")
+            } else {
+                cmds.quit()
+            }
+        },
+        .SetCloseToTray(enabled) => {
+            s.close_to_tray = enabled
+            let ok = persist_settings(s)
+            let applied: str = if enabled { "Close button hides to tray" } else { "Close button exits the app" }
+            let applied_start = applied.clone()
+            s.settings_status = Option.Some(if ok { applied } else { "${applied_start} (session only - settings could not be saved)" })
+        },
+        .SetStartWithWindows(enabled) => {
+            let code: i32 = if enabled { 1i32 } else { 0i32 }
+            let ok = inspector.platform.ShellNative.set_startup(code) != 0i32
+            s.startup_enabled = inspector.platform.ShellNative.startup_enabled() != 0i32
+            let wanted: str = if enabled { "Start with Windows enabled - launches minimized to tray" } else { "Start with Windows disabled" }
+            let failed: str = if enabled { "Could not enable Start with Windows" } else { "Could not disable Start with Windows" }
+            s.settings_status = Option.Some(if ok { wanted } else { failed })
+        },
+        .HideToTray => {
+            if s.tray_active {
+                inspector.platform.ShellNative.hide_window()
+                s.settings_status = Option.Some("Still monitoring in the tray - right-click the tray icon to exit")
+            } else {
+                s.settings_status = Option.Some("Tray icon is unavailable in this session")
+            }
+        },
+        .SelectProcess(pid) => s.selected_process_pid = Option.Some(pid),
+        .ClearProcessDetails => s.selected_process_pid = Option.None,
+        .ToggleProcessSelection(pid) => {
+            if process_selectable(s, pid) {
+                let found: Option<u64> = Option.None
+                for i in 0..s.selected_pids.len() {
+                    if s.selected_pids[i] == pid {
+                        found = Option.Some(i)
+                    }
+                }
+                match found {
+                    .Some(ix) => {
+                        let _ = s.selected_pids.remove(ix) ?? 0u32
+                    },
+                    .None => s.selected_pids.push(pid),
+                }
+            } else {
+                s.termination_status = Option.Some("Process is protected and cannot be selected")
+            }
+        },
+        .ClearProcessSelection => s.selected_pids = Vec.with_capacity<u32>(0u64),
+        .ToggleSelectPage => {
+            let total_rows = s.process_rows.len()
+            let page_count = if total_rows == 0u64 { 1u64 } else { (total_rows + PROCESS_PAGE_SIZE - 1u64) / PROCESS_PAGE_SIZE }
+            let page = if s.process_page < page_count { s.process_page } else { page_count - 1u64 }
+            let start = page * PROCESS_PAGE_SIZE
+            let end = if start + PROCESS_PAGE_SIZE < total_rows { start + PROCESS_PAGE_SIZE } else { total_rows }
+            let selectable_count = 0u64
+            let all_selected = true
+            for i in start..end {
+                if i < total_rows {
+                    let pid = s.process_rows[i].pid
+                    if process_selectable(s, pid) {
+                        selectable_count += 1u64
+                        let chosen = false
+                        for chosen_ix in 0..s.selected_pids.len() {
+                            if s.selected_pids[chosen_ix] == pid {
+                                chosen = true
+                            }
+                        }
+                        if !chosen {
+                            all_selected = false
+                        }
+                    }
+                }
+            }
+            if selectable_count == 0u64 {
+                s.termination_status = Option.Some("No selectable processes on this page")
+            } else if all_selected {
+                for i in start..end {
+                    if i < total_rows {
+                        let pid = s.process_rows[i].pid
+                        let found: Option<u64> = Option.None
+                        for chosen_ix in 0..s.selected_pids.len() {
+                            if s.selected_pids[chosen_ix] == pid {
+                                found = Option.Some(chosen_ix)
+                            }
+                        }
+                        match found {
+                            .Some(ix) => {
+                                let _ = s.selected_pids.remove(ix) ?? 0u32
+                            },
+                            .None => {},
+                        }
+                    }
+                }
+            } else {
+                for i in start..end {
+                    if i < total_rows {
+                        let pid = s.process_rows[i].pid
+                        if process_selectable(s, pid) {
+                            let chosen = false
+                            for chosen_ix in 0..s.selected_pids.len() {
+                                if s.selected_pids[chosen_ix] == pid {
+                                    chosen = true
+                                }
+                            }
+                            if !chosen {
+                                s.selected_pids.push(pid)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        .ToggleProcessTree => {
+            s.process_tree = !s.process_tree
+            s.process_page = 0u64
+            rebuild_process_rows(mut s)
+        },
+        .SetProtectProcesses(text) => s.protected_processes = text,
+        .ApplyProtectProcesses => {
+            let cleaned = s.protected_processes.trim().clone()
+            s.protected_processes = cleaned
+            let ok = persist_settings(s)
+            s.settings_status = Option.Some(if ok { "Protected processes saved" } else { "Applied for this session only - settings could not be saved" })
+            rebuild_process_rows(mut s)
+        },
+        .StepAlertThreshold(rule, delta) => {
+            s.alert_prefs = s.alert_prefs.adjust_threshold(rule, delta)
+            let ok = persist_settings(s)
+            s.settings_status = Option.Some(if ok { "Alert rule saved" } else { "Applied for this session only - settings could not be saved" })
+        },
+        .StepAlertSeconds(rule, delta) => {
+            s.alert_prefs = s.alert_prefs.adjust_seconds(rule, delta)
+            let ok = persist_settings(s)
+            s.settings_status = Option.Some(if ok { "Alert rule saved" } else { "Applied for this session only - settings could not be saved" })
+        },
+        .SetAlertRuleEnabled(rule, enabled) => {
+            s.alert_prefs = s.alert_prefs.set_enabled(rule, enabled)
+            let ok = persist_settings(s)
+            s.settings_status = Option.Some(if ok { "Alert rule saved" } else { "Applied for this session only - settings could not be saved" })
+        },
+        .SnoozeAlerts(minutes) => snooze_alerts(mut s, minutes),
+        .WindowChanged(w, h) => {
+            if !s.mini_mode && w > 0.0 && h > 0.0 {
+                s.window_w = w
+                s.window_h = h
+            }
+        },
+        .ToggleMiniMode => toggle_mini_mode(mut s),
+        .SetHighContrast(enabled) => {
+            s.high_contrast = enabled
+            let ok = persist_settings(s)
+            let applied: str = if enabled { "High contrast palette enabled" } else { "Blood dark palette restored" }
+            let applied_copy = applied.clone()
+            s.settings_status = Option.Some(if ok { applied } else { "${applied_copy} (session only - settings could not be saved)" })
+        },
+    }
+}
+
+priv fn app_shell(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let spec = ui.app.WindowSpec { capacity: 3072u64, ..ui.app.WindowSpec.standard(s.spec_w, s.spec_h) }
+    sh.window_with(ui.app.MAIN, "Blood System Inspector", spec)
+    sh.on_change { w => .WindowChanged(w.w, w.h) }
+    sh.on_close(.WindowCloseRequested)
+    sh.every("monitor-tick", std.time.millis(500), .MonitorTick)
+}
+
+priv fn app_draw(_id: ui.app.Main, s: AppState, mut v: ui.View<Msg>) {
+    draw_app(s, mut v)
+}
+
+/// Runs the desktop window loop until closed. Returns 0 on clean exit, 2 if opening failed.
+pub fn run_ui(move state: AppState, channel: std.sync.Channel<inspector.monitor.SystemSnapshot>, interval_ms: std.sync.Atomic<u64>) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env, inspector.platform.ProcessNative, inspector.platform.ShellNative } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    defer inspector.platform.ShellNative.notify_shutdown()
+    r.set_idle_wait_ms(500u64)
+    let s = state
+    let opened = false
+    let clean = true
+    defer { if !clean { r.abort_turn() } }
+    let running = true
+    while running {
+        let alive = r.next(
+            mut s,
+            app_shell,
+            app_draw,
+            |mut st: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>| {
+                handle_msg(mut st, move msg, mut cmds, channel, interval_ms)
+            },
+        )
+        if !opened {
+            if !r.is_open(ui.app.MAIN) {
+                clean = true
+                return 2u8
+            }
+            opened = true
+            inspector.platform.ShellNative.apply_icon()
+            let tray_ok = inspector.platform.ShellNative.tray_init() != 0i32
+            s.tray_active = tray_ok
+            if tray_ok && s.start_minimized {
+                inspector.platform.ShellNative.hide_window()
+            }
+        }
+        if !alive {
+            running = false
+        }
+    }
+    clean = true
+    0u8
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

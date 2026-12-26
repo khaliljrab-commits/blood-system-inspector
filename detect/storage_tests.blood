@@ -1,0 +1,119 @@
+namespace inspector.detect
+
+test "drive kind mapping" {
+    assert drive_kind_from_code(3u32) == .Fixed
+    assert drive_kind_from_code(2u32) == .Removable
+    assert drive_kind_from_code(4u32) == .Remote
+    assert drive_kind_from_code(5u32) == .CdRom
+    assert drive_kind_from_code(6u32) == .RamDisk
+    assert drive_kind_from_code(99u32) == .Unknown
+}
+
+test "bus type mapping" {
+    assert bus_type_from_code(17u32) == .Nvme
+    assert bus_type_from_code(11u32) == .Sata
+    assert bus_type_from_code(7u32) == .Usb
+    assert bus_type_from_code(14u32) == .Virtual
+    assert bus_type_from_code(0xFFFFFFFFu32) == .Unknown
+    assert bus_type_from_code(123u32) == .Other
+}
+
+test "free space classification" {
+    let gib = 1073741824u64
+    assert classify_free_space(0u64, 0u64) == .Unknown
+    // 100 GiB volume, 50 GiB free -> OK
+    assert classify_free_space(100u64 * gib, 50u64 * gib) == .Ok
+    // exactly 10% free -> Low
+    assert classify_free_space(100u64 * gib, 10u64 * gib) == .Low
+    // under 5% free -> Critical
+    assert classify_free_space(100u64 * gib, 5u64 * gib) == .Critical
+    // under 10 GiB free even with a larger percentage -> Low
+    assert classify_free_space(100u64 * gib, 8u64 * gib) == .Low
+    // under 2 GiB free -> Critical
+    assert classify_free_space(200u64 * gib, 1u64 * gib) == .Critical
+}
+
+test "disk activity rate calculation" {
+    let before = DiskIoCounters { read_bytes: 100u64, write_bytes: 200u64, read_count: 10u64, write_count: 20u64 }
+    let after = DiskIoCounters { read_bytes: 500u64, write_bytes: 1000u64, read_count: 30u64, write_count: 60u64 }
+    match disk_activity_between(before, after, 2.0) {
+        .Some(activity) => {
+            assert activity.read_bytes_per_sec == 200.0
+            assert activity.write_bytes_per_sec == 400.0
+            assert activity.read_iops == 10.0
+            assert activity.write_iops == 20.0
+        },
+        .None => assert false,
+    }
+    assert disk_activity_between(before, after, 0.0).is_none()
+    assert disk_activity_between(before, before_less(before), 1.0).is_none()
+}
+
+priv fn before_less(value: DiskIoCounters) -> DiskIoCounters {
+    DiskIoCounters {
+        read_bytes: value.read_bytes - 1u64,
+        write_bytes: value.write_bytes,
+        read_count: value.read_count,
+        write_count: value.write_count,
+    }
+}
+
+test "nvme health parsing" {
+    let log: [u8; 512] = [0u8; 512]
+    log[1] = 0x33u8
+    log[2] = 0x01u8
+    log[3] = 100u8
+    log[4] = 10u8
+    log[5] = 4u8
+    log[128] = 0x08u8
+    log[129] = 0x04u8
+    log[160] = 0x02u8
+    let health = nvme_health_from_log(log)
+    assert health.status == .Healthy
+    assert health.source == .NvmeSmart
+    match health.temperature_c {
+        .Some(temp) => {
+            let delta = temp - 33.85
+            assert delta > -0.001 && delta < 0.001
+        },
+        .None => assert false,
+    }
+    assert health.wear_percent == Option.Some(4u8)
+    assert health.available_spare_percent == Option.Some(100u8)
+    assert health.power_on_hours == Option.Some(1032u64)
+    assert health.media_errors == Option.Some(2u64)
+
+    log[0] = 0x02u8
+    assert nvme_health_from_log(log).status == .Warning
+    log[0] = 0x04u8
+    assert nvme_health_from_log(log).status == .Failing
+    log[0] = 0x00u8
+    log[5] = 100u8
+    assert nvme_health_from_log(log).status == .Warning
+    let short: [u8; 16] = [0u8; 16]
+    assert nvme_health_from_log(short).status == .Unavailable
+}
+
+test "real storage detection" {
+    provide { inspector.platform.StorageNative } {
+        match storage_drives() {
+            .Some(drives) => {
+                assert drives.len() >= 1u64
+                for drive in drives {
+                    assert !drive.root.is_empty()
+                    if drive.total_bytes is .Some(total) {
+                        assert total > 0u64
+                    }
+                    if drive.available_bytes is .Some(available) {
+                        assert available <= 1000u64 * 1024u64 * 1024u64 * 1024u64
+                    }
+                    if drive.health is .Some(health) {
+                        assert health.status != .Unavailable
+                    }
+                }
+            },
+            .None => assert false,
+        }
+    }
+}
+

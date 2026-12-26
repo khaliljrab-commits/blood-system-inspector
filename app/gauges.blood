@@ -1,0 +1,216 @@
+/// Flat, ink-and-crimson gauges and stamps for the Blood-site reskin of the dashboard.
+namespace inspector.app
+
+/// Red monospace text link with a chevron, like the Blood site's action links.
+pub fn ghost_link(mut v: ui.View<Msg>, key: str, label: str, target: Page, p: Palette, compact: bool) {
+    let px: f32 = if compact { 6.0 } else { 8.0 }
+    let py: f32 = if compact { 4.0 } else { 6.0 }
+    let fs: f32 = if compact { 11.0 } else { 12.5 }
+    let chev: f32 = if compact { 9.0 } else { 10.0 }
+    let link_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(p.accent_soft),
+        pressed_bg: .Some(ui.Color.mix_srgb(p.accent_soft, p.accent, 0.2)),
+        radius: 1.0,
+        pad: ui.Insets.xy(px, py),
+    })
+    let label_st = v.style(ui.Style { font: ui.Font.sized(fs, ui.FACE_MONO), color: .Some(p.accent_bright) })
+    v.row(key, ui.Box { style: link_st, w: .Hug, h: .Hug, align: .Center, justify: .Center, gap: 5.0 }) { mut v =>
+        v.on_click(.SelectPage(target))
+        v.text("label", label, label_st)
+        chevron_icon(mut v, "chev", p.accent_bright, chev)
+    }
+}
+
+/// Radial tick gauge with a big value and caption centred inside the arc.
+pub fn radial_gauge(mut v: ui.View<Msg>, key: str, fraction: Option<f32>, value: str, caption: str, p: Palette) {
+    let w: f32 = 124.0
+    let h: f32 = 108.0
+    let frac = match fraction {
+        .Some(f) => if f < 0.0 {
+            0.0f32
+        } else if f > 1.0 {
+            1.0f32
+        } else {
+            f
+        },
+        .None => 0.0f32,
+    }
+    let has_value = fraction is .Some(_)
+    let value_st = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_BOLD), color: .Some(if has_value { p.text } else { p.muted }) })
+    let caption_st = v.style(ui.Style { font: ui.Font.sized(9.0, ui.FACE_MONO), color: .Some(p.muted) })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.canvas_static("ticks", ui.Size { w: w, h: h }) { mut c =>
+            let cx: f32 = 62.0
+            let cy: f32 = 66.0
+            let r_in: f32 = 39.0
+            let r_out: f32 = 51.0
+            let total: u64 = 31u64
+            let start_deg: f32 = 150.0
+            let span_deg: f32 = 240.0
+            let rad: f32 = 0.017453292
+            for i in 0..total {
+                let t = i.to_f32() / (total - 1u64).to_f32()
+                let ang = (start_deg + span_deg * t) * rad
+                let dx = std.f32.cos(ang)
+                let dy = std.f32.sin(ang)
+                let lit = has_value && ((i + 1u64).to_f32() / total.to_f32()) <= frac + 0.0001
+                let ink = if lit { p.accent } else { p.accent_deep }
+                let st = ui.canvas.StrokeStyle { width: 2.4, ink: ink }
+                c.line(
+                    ui.canvas.Pt.new(cx + dx * r_in, cy + dy * r_in),
+                    ui.canvas.Pt.new(cx + dx * r_out, cy + dy * r_out),
+                    st,
+                )
+            }
+        }
+        v.col("center", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            align: .Center,
+            justify: .Center,
+            gap: 1.0,
+            pad: ui.Insets { left: 0.0, right: 0.0, top: 18.0, bottom: 0.0 },
+        }) { mut v =>
+            v.text("value", value, value_st)
+            v.text("caption", caption, caption_st)
+        }
+    }
+}
+
+/// Named inputs for a dashboard gauge card.
+pub struct GaugeCardSpec {
+    pub key: str
+    pub target: Page
+    pub glyph: Glyph
+    pub title: str
+    pub subtitle: str
+    pub value: str
+    pub caption: str
+    pub fraction: Option<f32>
+}
+
+/// Flat dashboard gauge card: outlined icon square, title, mono subtitle, red link, radial gauge.
+pub fn gauge_card(mut v: ui.View<Msg>, spec: GaugeCardSpec, p: Palette) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 2.0,
+        pad: ui.Insets.all(14.0),
+    })
+    let title_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_BOLD), color: .Some(p.text) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(p.muted) })
+    let tile_st = v.style(ui.Style {
+        bg: .Some(p.surface_alt),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 1.0,
+    })
+    v.row(spec.key, ui.Box { style: card_st, w: .Fill, h: .Fixed(156.0), align: .Center, gap: 4.0 }) { mut v =>
+        v.col("left", ui.Box { w: .Fill, h: .Fill, gap: 5.0 }) { mut v =>
+            v.col("tile", ui.Box { style: tile_st, w: .Fixed(34.0), h: .Fixed(34.0), align: .Center, justify: .Center }) { mut v =>
+                glyph_icon(mut v, "glyph", spec.glyph, p.accent_bright, 18.0)
+            }
+            v.text("title", spec.title, title_st)
+            v.text("sub", spec.subtitle, sub_st)
+            v.spacer("push", .Fill, .Fill)
+            ghost_link(mut v, "more", "view more", spec.target, p, true)
+        }
+        radial_gauge(mut v, "gauge", spec.fraction, spec.value, spec.caption, p)
+    }
+}
+
+/// Tall health card with a crimson status stamp and a vertical red gauge.
+pub fn health_card(mut v: ui.View<Msg>, s: AppState, p: Palette) {
+    let score = health_score(s.report)
+    let label = health_label(score)
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 2.0,
+        pad: ui.Insets.all(14.0),
+    })
+    let title_st = v.style(ui.Style { font: ui.Font.sized(15.5, ui.FACE_BOLD), color: .Some(p.text) })
+    let stamp_st = v.style(ui.Style { bg: .Some(p.accent), radius: 0.0, pad: ui.Insets.xy(7.0, 2.0) })
+    let stamp_text_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(p.bg) })
+    let track_st = v.style(ui.Style { bg: .Some(p.surface_alt), radius: 0.0 })
+    let fill_st = v.style(ui.Style { bg: .Some(if score >= 30u8 { p.accent } else { p.critical }), radius: 0.0 })
+    let pct_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_BOLD), color: .Some(p.text) })
+    let cap_st = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_MONO), color: .Some(p.muted) })
+    let bar_h: f32 = 152.0
+    let fill_h: f32 = if score < 8u8 {
+        10.0
+    } else {
+        bar_h * score.to_f32() / 100.0
+    }
+    let pct_text = "${score}%"
+    v.col("health-card", ui.Box { style: card_st, w: .Fixed(150.0), h: .Fixed(324.0), gap: 10.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            glyph_icon(mut v, "heart", .Heart, p.accent_bright, 18.0)
+            v.text("title", "Health", title_st)
+        }
+        v.row("pill-wrap", ui.Box { w: .Fill, h: .Hug, align: .Start }) { mut v =>
+            v.col("stamp", ui.Box { style: stamp_st, w: .Hug, h: .Hug, align: .Center, justify: .Center }) { mut v =>
+                v.text("label", label, stamp_text_st)
+            }
+        }
+        v.spacer("push", .Fill, .Fill)
+        v.row("gauge-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.stack("bar", ui.Box { w: .Fixed(18.0), h: .Fixed(bar_h) }) { mut v =>
+                v.rect("track", ui.Box { style: track_st, w: .Fill, h: .Fill })
+                v.col("fill-wrap", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                    v.rect("fill", ui.Box { style: fill_st, w: .Fill, h: .Fixed(fill_h) })
+                }
+            }
+            v.canvas_static("ticks", ui.Size { w: 22.0, h: bar_h }) { mut c =>
+                for i in 0..17u64 {
+                    let y = bar_h - 4.0 - i.to_f32() * ((bar_h - 8.0) / 16.0)
+                    let major = (i % 4u64) == 0u64
+                    let len: f32 = if major { 11.0 } else { 6.0 }
+                    let lit = i.to_f32() * 100.0 / 16.0 <= score.to_f32()
+                    let st = ui.canvas.StrokeStyle { width: if major { 1.8 } else { 1.2 }, ink: if lit { p.accent } else { p.accent_deep } }
+                    c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(len, y), st)
+                }
+            }
+            v.col("pct", ui.Box { w: .Fill, h: .Fixed(bar_h), justify: .Center, gap: 1.0 }) { mut v =>
+                v.text("score", pct_text, pct_st)
+                v.text("cap", "score", cap_st)
+            }
+        }
+    }
+}
+
+/// Compact full-width health summary used on narrow windows instead of the tall gauge card.
+pub fn health_strip(mut v: ui.View<Msg>, s: AppState, p: Palette) {
+    let score = health_score(s.report)
+    let label = health_label(score)
+    let color = if score >= 30u8 { p.accent } else { p.critical }
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 2.0,
+        pad: ui.Insets.xy(14.0, 10.0),
+    })
+    let title_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_BOLD), color: .Some(p.text) })
+    let stamp_st = v.style(ui.Style { bg: .Some(p.accent), radius: 0.0, pad: ui.Insets.xy(7.0, 2.0) })
+    let stamp_text_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(p.bg) })
+    let score_st = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_BOLD), color: .Some(p.text) })
+    let cap_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(p.muted) })
+    let pct_text = "${score}%"
+    v.col("health-strip", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            glyph_icon(mut v, "heart", .Heart, p.accent_bright, 18.0)
+            v.text("title", "Health", title_st)
+            v.col("stamp", ui.Box { style: stamp_st, w: .Hug, h: .Hug, align: .Center, justify: .Center }) { mut v =>
+                v.text("label", label, stamp_text_st)
+            }
+            v.space()
+            v.text("score", pct_text, score_st)
+            v.text("cap", "score", cap_st)
+        }
+        progress_segments(mut v, "health-bar", score.to_f32() / 100.0, color, p)
+    }
+}

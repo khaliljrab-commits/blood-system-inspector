@@ -1,0 +1,9 @@
+/// FFI surface for the minimal per-core CPU shim (`native/cpu_win.c`).
+namespace inspector.platform
+
+/// Reads per-logical-processor usage percentages through NtQuerySystemInformation (no admin).
+pub shareable extern service CpuCoreNative {
+    fn count() -> i32 = "inspector_cpu_core_count";
+    fn refresh() -> i32 = "inspector_cpu_core_refresh";
+    fn usage(index: i32) -> f64 = "inspector_cpu_core_usage";
+}

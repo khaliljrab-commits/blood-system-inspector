@@ -1,0 +1,61 @@
+/// Blood System Inspector: Windows hardware diagnostic application.
+Package {
+    name: "inspector"
+    version: "1.0.0"
+    entry: "inspector.app.main"
+    ffi: Ffi {
+        symbols: [
+            "GetSystemTimes",
+            "GlobalMemoryStatusEx",
+            "GetNativeSystemInfo",
+            "GetActiveProcessorCount",
+            "GetTickCount64",
+            "GetLogicalProcessorInformationEx",
+            "RegGetValueA",
+            "CallNtPowerInformation",
+            "inspector_gpu_*",
+            "inspector_storage_*",
+            "inspector_process_*",
+            "inspector_current_pid",
+            "inspector_network_*",
+            "inspector_power_*",
+            "inspector_battery_*",
+            "inspector_thermal_*",
+            "inspector_notify",
+            "inspector_notify_*",
+            "inspector_clipboard_set",
+            "inspector_open_folder",
+            "inspector_local_stamp",
+            "inspector_single_instance",
+            "inspector_append_text",
+            "inspector_work_area",
+            "inspector_apply_icon",
+            "inspector_tray_*",
+            "inspector_hide_window",
+            "inspector_startup_*",
+            "inspector_set_startup",
+            "inspector_started_minimized",
+            "inspector_cpu_core_*",
+            "inspector_high_contrast_active",
+            "inspector_set_mini_mode",
+            "inspector_mini_*",
+            "inspector_tray_*",
+        ]
+        windows: Link {
+            c_sources: ["native/gpu_win.c", "native/storage_win.c", "native/process_win.c", "native/network_win.c", "native/power_win.c", "native/thermal_win.c", "native/shell_win.c", "native/cpu_win.c"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
+            libs: ["advapi32", "powrprof", "dxgi", "dxguid", "pdh", "psapi", "iphlpapi", "setupapi", "ws2_32", "shell32", "user32"]
+        }
+    }
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }]
+}
+
+
+
+
+
+
+
+
+

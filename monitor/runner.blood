@@ -1,0 +1,29 @@
+/// Asynchronous monitor loop: samples on a background task and sends bounded
+/// snapshots into a channel. Cancellation is cooperative through the scope token.
+namespace inspector.monitor
+
+pub fn monitor_loop(
+    ch: std.sync.Channel<SystemSnapshot>,
+    interval_ms: std.sync.Atomic<u64>,
+    token: std.tasks.CancelToken,
+) -> () needs { std.tasks.Tasks, inspector.platform.WinSys, inspector.platform.GpuNative, inspector.platform.StorageNative, inspector.platform.ProcessNative, inspector.platform.NetworkNative, inspector.platform.PowerNative, inspector.platform.ThermalNative, inspector.platform.CpuCoreNative } {
+    let monitor = Monitor.new()
+    loop {
+        if token.is_cancelled() {
+            break
+        }
+        let snapshot = monitor.sample()
+        let _ = ch.try_send(move snapshot)
+        let delay = interval_ms.load(std.sync.Ordering.Relaxed)
+        let slept = try {
+            std.tasks.sleep(std.time.millis(delay.to_i64()))?
+            true
+        } catch {
+            std.tasks.Cancelled { .. } => false,
+        }
+        if !slept {
+            break
+        }
+    }
+}
+

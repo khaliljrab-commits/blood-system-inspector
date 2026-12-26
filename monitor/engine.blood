@@ -1,0 +1,283 @@
+/// Coordinated sampling engine: keeps previous CPU/process/disk samples and
+/// produces one consistent `SystemSnapshot` per tick.
+namespace inspector.monitor
+
+@derive(Copy)
+priv struct ProcessTickSample {
+    pid: u32
+    ticks: u64
+}
+
+priv struct DiskIoSample {
+    root: str
+    counters: inspector.detect.DiskIoCounters
+}
+
+priv struct NetworkSample {
+    name: str
+    rx_bytes: u64
+    tx_bytes: u64
+}
+
+pub struct Monitor {
+    initialized: bool
+    last_ms: u64
+    logical_processors: u32
+    previous_cpu: Option<inspector.detect.CpuTimes>
+    previous_processes: Vec<ProcessTickSample>
+    previous_disk_io: Vec<DiskIoSample>
+    previous_network: Vec<NetworkSample>
+}
+
+pub fn Monitor.new() -> Monitor {
+    Monitor {
+        initialized: false,
+        last_ms: 0u64,
+        logical_processors: 0u32,
+        previous_cpu: Option.None,
+        previous_processes: Vec.with_capacity<ProcessTickSample>(0u64),
+        previous_disk_io: Vec.with_capacity<DiskIoSample>(0u64),
+        previous_network: Vec.with_capacity<NetworkSample>(0u64),
+    }
+}
+
+priv fn clone_opt_str(value: Option<str>) -> Option<str> {
+    match value {
+        .Some(text) => Option.Some(text.clone()),
+        .None => Option.None,
+    }
+}
+
+priv fn previous_process_ticks(previous: [ProcessTickSample], pid: u32) -> Option<u64> {
+    for sample in previous {
+        if sample.pid == pid {
+            return Option.Some(sample.ticks)
+        }
+    }
+    Option.None
+}
+
+priv fn previous_disk_counters(previous: [DiskIoSample], root: str) -> Option<inspector.detect.DiskIoCounters> {
+    for sample in previous {
+        if sample.root == root {
+            return Option.Some(sample.counters)
+        }
+    }
+    Option.None
+}
+
+priv fn previous_network_sample(previous: [NetworkSample], name: str) -> Option<(u64, u64)> {
+    for sample in previous {
+        if sample.name == name {
+            return Option.Some((sample.rx_bytes, sample.tx_bytes))
+        }
+    }
+    Option.None
+}
+
+pub fn Monitor.sample(mut m: Monitor) -> SystemSnapshot needs { inspector.platform.WinSys, inspector.platform.GpuNative, inspector.platform.StorageNative, inspector.platform.ProcessNative, inspector.platform.NetworkNative, inspector.platform.PowerNative, inspector.platform.ThermalNative, inspector.platform.CpuCoreNative } {
+    let now = inspector.platform.WinSys.get_tick_count64()
+    let elapsed_ms = if m.initialized && now >= m.last_ms { now - m.last_ms } else { 0u64 }
+    let elapsed_seconds = elapsed_ms.to_f64() / 1000.0
+    if m.logical_processors == 0u32 {
+        let count = inspector.platform.WinSys.get_active_processor_count(inspector.platform.ALL_PROCESSOR_GROUPS)
+        m.logical_processors = if count > 0u32 { count } else { 1u32 }
+    }
+
+    let cpu_times = inspector.detect.cpu_times()
+    let cpu_usage: Option<f64> = match m.previous_cpu {
+        .Some(previous) => match cpu_times {
+            .Some(current) => inspector.detect.cpu_usage_percent(previous, current),
+            .None => Option.None,
+        },
+        .None => Option.None,
+    }
+    m.previous_cpu = cpu_times
+    let cpu_temperature = inspector.detect.cpu_temperature()
+    let per_core_cpu: Vec<f32> = match inspector.detect.per_core_usage() {
+        .Some(list) => list,
+        .None => Vec.with_capacity<f32>(0u64),
+    }
+
+    let frequency = inspector.detect.cpu_frequency()
+    let (current_mhz, max_mhz): (Option<u32>, Option<u32>) = match frequency {
+        .Some(freq) => (Option.Some(freq.current_mhz), Option.Some(freq.max_mhz)),
+        .None => (Option.None, Option.None),
+    }
+
+    let memory = inspector.detect.memory_info()
+    let total_ram_bytes: u64 = match memory {
+        .Some(info) => info.total_bytes,
+        .None => 0u64,
+    }
+    let power = inspector.detect.power_info()
+
+    let network: Vec<NetworkReading> = match inspector.detect.network_adapters() {
+        .Some(adapters) => {
+            let list = Vec.with_capacity<NetworkReading>(adapters.len())
+            let next_samples = Vec.with_capacity<NetworkSample>(adapters.len())
+            for adapter in move adapters {
+                let rates: Option<inspector.detect.NetworkRates> = match previous_network_sample(m.previous_network, adapter.name) {
+                    .Some(previous) => inspector.detect.network_rate_between(
+                        previous.0,
+                        previous.1,
+                        adapter.receive_bytes,
+                        adapter.transmit_bytes,
+                        elapsed_seconds,
+                    ),
+                    .None => Option.None,
+                }
+                let (download_bps, upload_bps): (Option<f64>, Option<f64>) = match rates {
+                    .Some(rate) => (Option.Some(rate.download_bps), Option.Some(rate.upload_bps)),
+                    .None => (Option.None, Option.None),
+                }
+                next_samples.push(NetworkSample {
+                    name: adapter.name.clone(),
+                    rx_bytes: adapter.receive_bytes,
+                    tx_bytes: adapter.transmit_bytes,
+                })
+                list.push(NetworkReading {
+                    name: adapter.name,
+                    mac: adapter.mac,
+                    ipv4: adapter.ipv4,
+                    kind: adapter.kind,
+                    is_up: adapter.is_up,
+                    link_speed_bps: adapter.link_speed_bps,
+                    receive_bytes: adapter.receive_bytes,
+                    transmit_bytes: adapter.transmit_bytes,
+                    download_bps,
+                    upload_bps,
+                })
+            }
+            m.previous_network = next_samples
+            list
+        },
+        .None => {
+            m.previous_network = Vec.with_capacity<NetworkSample>(0u64)
+            Vec.with_capacity<NetworkReading>(0u64)
+        },
+    }
+
+    let gpus: Vec<GpuReading> = match inspector.detect.gpu_adapters() {
+        .Some(adapters) => {
+            let list = Vec.with_capacity<GpuReading>(adapters.len())
+            for adapter in adapters {
+                let sensors = inspector.detect.gpu_sensors(adapter.index)
+                let available = inspector.detect.available_video_memory_bytes(adapter.dedicated_video_memory_bytes, sensors.memory_used_bytes)
+                list.push(GpuReading {
+                    index: adapter.index,
+                    name: adapter.name.clone(),
+                    vendor: adapter.vendor,
+                    vendor_id: adapter.vendor_id,
+                    device_id: adapter.device_id,
+                    dedicated_video_memory_bytes: adapter.dedicated_video_memory_bytes,
+                    shared_system_memory_bytes: adapter.shared_system_memory_bytes,
+                    driver_version: clone_opt_str(adapter.driver_version),
+                    driver_date: clone_opt_str(adapter.driver_date),
+                    utilization_percent: sensors.utilization_percent,
+                    memory_used_bytes: sensors.memory_used_bytes,
+                    available_memory_bytes: available,
+                    temperature_c: sensors.temperature_c,
+                    fan_percent: sensors.fan_percent,
+                })
+            }
+            list
+        },
+        .None => Vec.with_capacity<GpuReading>(0u64),
+    }
+
+    let drives: Vec<DriveReading> = match inspector.detect.storage_drives() {
+        .Some(found) => {
+            let list = Vec.with_capacity<DriveReading>(found.len())
+            let next_io = Vec.with_capacity<DiskIoSample>(found.len())
+            for drive in move found {
+                let activity: Option<inspector.detect.DiskActivity> = match drive.io {
+                    .Some(current_io) => match previous_disk_counters(m.previous_disk_io, drive.root) {
+                        .Some(previous_io) => inspector.detect.disk_activity_between(previous_io, current_io, elapsed_seconds),
+                        .None => Option.None,
+                    },
+                    .None => Option.None,
+                }
+                let (read_rate, write_rate): (Option<f64>, Option<f64>) = match activity {
+                    .Some(io) => (Option.Some(io.read_bytes_per_sec), Option.Some(io.write_bytes_per_sec)),
+                    .None => (Option.None, Option.None),
+                }
+                if drive.io is .Some(current_io) {
+                    next_io.push(DiskIoSample { root: drive.root.clone(), counters: current_io })
+                }
+                list.push(DriveReading {
+                    index: drive.index,
+                    root: drive.root,
+                    label: drive.label,
+                    filesystem: drive.filesystem,
+                    kind: drive.kind,
+                    total_bytes: drive.total_bytes,
+                    available_bytes: drive.available_bytes,
+                    used_bytes: drive.used_bytes,
+                    usage_percent: drive.usage_percent,
+                    space_status: drive.space_status,
+                    physical_disk: drive.physical_disk,
+                    physical_model: drive.physical_model,
+                    bus_type: drive.bus_type,
+                    read_bytes_per_sec: read_rate,
+                    write_bytes_per_sec: write_rate,
+                    health: drive.health,
+                })
+            }
+            m.previous_disk_io = next_io
+            list
+        },
+        .None => {
+            m.previous_disk_io = Vec.with_capacity<DiskIoSample>(0u64)
+            Vec.with_capacity<DriveReading>(0u64)
+        },
+    }
+
+    let processes: Vec<inspector.detect.ProcessInfo> = match inspector.detect.snapshot_processes(total_ram_bytes) {
+        .Some(list) => {
+            for i in 0..list.len() {
+                let pid = list[i].pid
+                match list[i].cpu_time_ticks {
+                    .Some(current_ticks) => match previous_process_ticks(m.previous_processes, pid) {
+                        .Some(previous_ticks) => {
+                            list[i].cpu_percent = inspector.detect.process_cpu_percent(previous_ticks, current_ticks, elapsed_seconds, m.logical_processors)
+                        },
+                        .None => {},
+                    },
+                    .None => {},
+                }
+            }
+            inspector.detect.sort_processes_by_cpu(mut list)
+            list
+        },
+        .None => Vec.with_capacity<inspector.detect.ProcessInfo>(0u64),
+    }
+
+    let next_ticks = Vec.with_capacity<ProcessTickSample>(processes.len())
+    for i in 0..processes.len() {
+        let process = processes[i]
+        match process.cpu_time_ticks {
+            .Some(ticks) => next_ticks.push(ProcessTickSample { pid: process.pid, ticks }),
+            .None => {},
+        }
+    }
+    m.previous_processes = next_ticks
+    m.last_ms = now
+    m.initialized = true
+
+    SystemSnapshot {
+        timestamp_ms: now,
+        elapsed_ms,
+        cpu: CpuReading { usage_percent: cpu_usage, current_mhz, max_mhz, temperature_c: cpu_temperature },
+        per_core_cpu,
+        memory,
+        power,
+        network,
+        gpus,
+        drives,
+        processes,
+    }
+}
+
+
+

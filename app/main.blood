@@ -1,0 +1,64 @@
+/// Desktop entry point: starts the background monitor task, opens the dark
+/// application shell, and stops monitoring when the window closes.
+namespace inspector.app
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks, inspector.platform.WinSys, inspector.platform.GpuNative, inspector.platform.StorageNative, inspector.platform.ProcessNative, inspector.platform.NetworkNative, inspector.platform.PowerNative, inspector.platform.ThermalNative, inspector.platform.CpuCoreNative, inspector.platform.ShellNative } {
+        if inspector.platform.ShellNative.single_instance() == 0i32 {
+            return 0u8
+        }
+        let cpu_info = inspector.detect.cpu_info()
+        let machine = inspector.detect.machine_info()
+        let settings = inspector.settings.load()
+        let current_pid = inspector.platform.ProcessNative.current_pid()
+        let state = AppState.new(move cpu_info, current_pid, move machine)
+        state.threshold_profile = settings.threshold_profile
+        state.sample_interval = settings.sample_interval
+        state.ignore_processes = settings.ignore_processes.clone()
+        state.report_dir = settings.report_dir.clone()
+        state.alerts_enabled = settings.alerts_enabled
+        state.close_to_tray = settings.close_to_tray
+        state.high_contrast = settings.high_contrast
+        state.protected_processes = settings.protected_processes.clone()
+        state.alert_prefs = settings.alert_prefs
+        state.system_high_contrast = inspector.platform.ShellNative.high_contrast_active() != 0i32
+        state.startup_enabled = inspector.platform.ShellNative.startup_enabled() != 0i32
+        state.start_minimized = inspector.platform.ShellNative.started_minimized() != 0i32
+        let avail_w: u32 = 0u32
+        let avail_h: u32 = 0u32
+        if inspector.platform.ShellNative.work_area(mut avail_w, mut avail_h) != 0i32 {
+            let (win_w, win_h) = fit_window_size(avail_w, avail_h)
+            state.window_w = win_w
+            state.window_h = win_h
+            state.spec_w = win_w
+            state.spec_h = win_h
+        }
+        let interval_ms = settings.sample_interval.millis()
+        let interval = std.sync.Atomic.new(interval_ms)
+        let channel = std.sync.Channel.new<inspector.monitor.SystemSnapshot>(4u64)
+        let result: u8 = scope {
+            let token = std.tasks.scope_token()
+            let task = fork {
+                inspector.monitor.monitor_loop(channel, interval, token)
+            }
+            let rc = run_ui(move state, channel, interval)
+            token.cancel()
+            let _ = std.tasks.Task.join(move task)
+            rc
+        }
+        channel.release()
+        result
+    }
+}
+
+
+
+
+
+
+
+
+
+
+
+

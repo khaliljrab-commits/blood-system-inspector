@@ -1,0 +1,269 @@
+/// Windows CPU detection: model, architecture, cores/threads, frequency, and usage.
+namespace inspector.detect
+
+@derive(Copy, Eq)
+pub enum CpuArchitecture {
+    X86_64,
+    Arm64,
+    X86,
+    Unknown,
+}
+
+pub fn CpuArchitecture.label(arch: CpuArchitecture) -> str {
+    match arch {
+        .X86_64 => "x86_64",
+        .Arm64 => "arm64",
+        .X86 => "x86",
+        .Unknown => "unknown",
+    }
+}
+
+/// Maps `SYSTEM_INFO.wProcessorArchitecture` values to a portable label.
+pub fn architecture_from_word(word: u16) -> CpuArchitecture {
+    if word == 9u16 {
+        .X86_64
+    } else if word == 12u16 {
+        .Arm64
+    } else if word == 0u16 {
+        .X86
+    } else {
+        .Unknown
+    }
+}
+
+@derive(Copy, Eq)
+pub struct CpuTimes {
+    pub idle_ticks: u64,
+    pub kernel_ticks: u64,
+    pub user_ticks: u64,
+}
+
+@derive(Copy, Eq)
+pub struct CpuFrequency {
+    pub current_mhz: u32,
+    pub max_mhz: u32,
+}
+
+pub struct CpuInfo {
+    pub model: Option<str>
+    pub architecture: CpuArchitecture
+    pub physical_cores: Option<u32>
+    pub logical_processors: u32
+    pub nominal_mhz: Option<u32>
+}
+
+priv fn native_system_info() -> inspector.platform.SystemInfo needs { inspector.platform.WinSys } {
+    let info = inspector.platform.SystemInfo {
+        oem_id: 0u32,
+        page_size: 0u32,
+        min_app_addr: 0u64,
+        max_app_addr: 0u64,
+        active_proc_mask: 0u64,
+        num_processors: 0u32,
+        processor_type: 0u32,
+        alloc_granularity: 0u32,
+        processor_level: 0u16,
+        processor_revision: 0u16,
+    }
+    inspector.platform.WinSys.get_native_system_info(mut info)
+    info
+}
+
+priv fn active_logical_processors() -> u32 needs { inspector.platform.WinSys } {
+    let count = inspector.platform.WinSys.get_active_processor_count(inspector.platform.ALL_PROCESSOR_GROUPS)
+    if count > 0u32 {
+        count
+    } else {
+        native_system_info().num_processors
+    }
+}
+
+priv fn physical_cores() -> Option<u32> needs { inspector.platform.WinSys } {
+    let buf: [u8; 8192] = [0u8; 8192]
+    let len: u32 = 8192u32
+    let ok = inspector.platform.WinSys.get_logical_processor_information_ex(
+        inspector.platform.RELATION_PROCESSOR_CORE,
+        buf,
+        mut len,
+    )
+    if ok == 0 {
+        return Option.None
+    }
+    let total = len.to_u64()
+    let count: u32 = 0u32
+    let offset: u64 = 0u64
+    loop {
+        if offset + 8u64 > total {
+            break
+        }
+        let relation = inspector.platform.le_u32(buf, offset)
+        let size = inspector.platform.le_u32(buf, offset + 4u64).to_u64()
+        if size < 8u64 || offset + size > total {
+            break
+        }
+        if relation == inspector.platform.RELATION_PROCESSOR_CORE {
+            count += 1u32
+        }
+        offset += size
+    }
+    if count == 0u32 {
+        Option.None
+    } else {
+        Option.Some(count)
+    }
+}
+
+priv fn registry_processor_string(value: std.ffi.CStr) -> Option<str> needs { inspector.platform.WinSys } {
+    let buf: [u8; 256] = [0u8; 256]
+    let size: u32 = 256u32
+    let rc = inspector.platform.WinSys.reg_get_value_a(
+        inspector.platform.HKEY_LOCAL_MACHINE,
+        c"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+        value,
+        inspector.platform.RRF_RT_REG_SZ,
+        Option<std.ffi.Ptr<u32>>.None,
+        buf,
+        mut size,
+    )
+    if rc != 0 || size == 0u32 || size > 256u32 {
+        return Option.None
+    }
+    let text_len = (size - 1u32).to_u64()
+    let parsed: Option<str> = try {
+        Option.Some(std.text.from_utf8_slice(buf[0..text_len])?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+    match parsed {
+        .Some(text) => Option.Some(text.trim()),
+        .None => Option.None,
+    }
+}
+
+priv fn registry_processor_mhz() -> Option<u32> needs { inspector.platform.WinSys } {
+    let buf: [u8; 4] = [0u8; 4]
+    let size: u32 = 4u32
+    let rc = inspector.platform.WinSys.reg_get_value_a(
+        inspector.platform.HKEY_LOCAL_MACHINE,
+        c"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+        c"~MHz",
+        inspector.platform.RRF_RT_REG_DWORD,
+        Option<std.ffi.Ptr<u32>>.None,
+        buf,
+        mut size,
+    )
+    if rc != 0 || size != 4u32 {
+        return Option.None
+    }
+    let mhz = inspector.platform.le_u32(buf, 0u64)
+    if mhz == 0u32 {
+        Option.None
+    } else {
+        Option.Some(mhz)
+    }
+}
+
+/// Returns `None` when the registry value is absent or not a valid UTF-8 string.
+pub fn cpu_model() -> Option<str> needs { inspector.platform.WinSys } {
+    registry_processor_string(c"ProcessorNameString")
+}
+
+/// Returns the current and rated MHz reported by `CallNtPowerInformation`.
+/// `current_mhz` is the highest current clock across logical processors.
+pub fn cpu_frequency() -> Option<CpuFrequency> needs { inspector.platform.WinSys } {
+    let logical = active_logical_processors()
+    let n = if logical == 0u32 {
+        1u32
+    } else if logical > inspector.platform.MAX_POWER_PROCESSORS {
+        inspector.platform.MAX_POWER_PROCESSORS
+    } else {
+        logical
+    }
+    let out_len = n * inspector.platform.PROCESSOR_POWER_INFO_BYTES
+    let buf: [u8; 1536] = [0u8; 1536]
+    let status = inspector.platform.WinSys.call_nt_power_information(
+        inspector.platform.POWER_INFO_PROCESSOR_INFORMATION,
+        Option<std.ffi.Ptr<u8>>.None,
+        0u32,
+        buf,
+        out_len,
+    )
+    if status != 0 {
+        return Option.None
+    }
+    let max_current: u32 = 0u32
+    let max_rated: u32 = 0u32
+    for i in 0u64..n.to_u64() {
+        let base = i * inspector.platform.PROCESSOR_POWER_INFO_BYTES.to_u64()
+        let current = inspector.platform.le_u32(buf, base + 8u64)
+        let rated = inspector.platform.le_u32(buf, base + 4u64)
+        if current > max_current {
+            max_current = current
+        }
+        if rated > max_rated {
+            max_rated = rated
+        }
+    }
+    if max_current == 0u32 && max_rated == 0u32 {
+        Option.None
+    } else {
+        Option.Some(CpuFrequency { current_mhz: max_current, max_mhz: max_rated })
+    }
+}
+
+/// Reads CPU counters for a usage sample. Counters are in 100 ns ticks.
+pub fn cpu_times() -> Option<CpuTimes> needs { inspector.platform.WinSys } {
+    let idle = inspector.platform.FileTime { lo: 0u32, hi: 0u32 }
+    let kernel = inspector.platform.FileTime { lo: 0u32, hi: 0u32 }
+    let user = inspector.platform.FileTime { lo: 0u32, hi: 0u32 }
+    let ok = inspector.platform.WinSys.get_system_times(mut idle, mut kernel, mut user)
+    if ok == 0 {
+        return Option.None
+    }
+    Option.Some(CpuTimes {
+        idle_ticks: inspector.platform.filetime_ticks(idle),
+        kernel_ticks: inspector.platform.filetime_ticks(kernel),
+        user_ticks: inspector.platform.filetime_ticks(user),
+    })
+}
+
+/// Computes CPU usage percent between two `GetSystemTimes` samples.
+/// Windows kernel time includes idle time, so total = kernel + user.
+/// Returns `None` for equal, non-monotonic, or zero-delta samples.
+pub fn cpu_usage_percent(previous: CpuTimes, current: CpuTimes) -> Option<f64> {
+    if current.idle_ticks < previous.idle_ticks
+        || current.kernel_ticks < previous.kernel_ticks
+        || current.user_ticks < previous.user_ticks
+    {
+        return Option.None
+    }
+    let idle_delta = current.idle_ticks - previous.idle_ticks
+    let kernel_delta = current.kernel_ticks - previous.kernel_ticks
+    let user_delta = current.user_ticks - previous.user_ticks
+    let total_delta = kernel_delta + user_delta
+    if total_delta == 0u64 {
+        return Option.None
+    }
+    let usage = (1.0 - idle_delta.to_f64() / total_delta.to_f64()) * 100.0
+    let clamped = if usage < 0.0 {
+        0.0
+    } else if usage > 100.0 {
+        100.0
+    } else {
+        usage
+    }
+    Option.Some(clamped)
+}
+
+/// Gathers static CPU information. Unsupported or unreadable fields stay `None`.
+pub fn cpu_info() -> CpuInfo needs { inspector.platform.WinSys } {
+    let si = native_system_info()
+    let arch_word = (si.oem_id & 0xFFFFu32).to_u16()
+    CpuInfo {
+        model: cpu_model(),
+        architecture: architecture_from_word(arch_word),
+        physical_cores: physical_cores(),
+        logical_processors: active_logical_processors(),
+        nominal_mhz: registry_processor_mhz(),
+    }
+}

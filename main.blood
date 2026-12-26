@@ -1,0 +1,656 @@
+namespace inspector
+
+fn optional_text(move value: Option<str>) -> str {
+    match move value {
+        .Some(text) => text,
+        .None => "Unavailable",
+    }
+}
+
+fn optional_u32(value: Option<u32>) -> str {
+    match value {
+        .Some(number) => std.text.show(number),
+        .None => "Unavailable",
+    }
+}
+
+fn format_gib(bytes: u64) -> str {
+    let tenths = (bytes * 10u64) / 1073741824u64
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction} GiB"
+}
+
+fn format_mib(bytes: u64) -> str {
+    let tenths = (bytes * 10u64) / 1048576u64
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction} MiB"
+}
+
+fn write_report() -> () needs { std.sys.Stdio, std.sys.Clock, std.sys.Env, std.tasks.Tasks, inspector.platform.WinSys, inspector.platform.GpuNative, inspector.platform.StorageNative, inspector.platform.ProcessNative, inspector.platform.NetworkNative, inspector.platform.PowerNative, inspector.platform.ThermalNative, inspector.platform.CpuCoreNative } fails { std.sys.IoError } {
+    let cpu = detect.cpu_info()
+    let interval = std.sync.Atomic.new(300u64)
+    let channel = std.sync.Channel.new<monitor.SystemSnapshot>(4u64)
+    let snapshot_opt: Option<monitor.SystemSnapshot> = scope {
+        let token = std.tasks.scope_token()
+        let task = fork {
+            monitor.monitor_loop(channel, interval, token)
+        }
+        let _ = channel.recv_timeout(5000000000u64)
+        let second = channel.recv_timeout(5000000000u64)
+        token.cancel()
+        let _ = std.tasks.Task.join(move task)
+        match second {
+            .Ok(value) => Option.Some(value),
+            .Err(_) => Option.None,
+        }
+    }
+    channel.release()
+    let snapshot: monitor.SystemSnapshot = match snapshot_opt {
+        .Some(value) => value,
+        .None => {
+            std.sys.Stdio.write_out("Monitoring unavailable\n")?
+            return
+        },
+    }
+    let now_unix_seconds = std.time.wall_ns() / 1000000000i64
+    let diagnostic_report = diagnostics.diagnose(snapshot, now_unix_seconds, diagnostics.DiagnosticThresholds {})
+    let cpu_reading = snapshot.cpu
+    let memory = snapshot.memory
+    let gpus = snapshot.gpus
+    let drives = snapshot.drives
+    let process_list = snapshot.processes
+    let power = snapshot.power
+    let network = snapshot.network
+
+    let out = std.text.with_capacity(2048u64)
+    out.push("Blood System Inspector - monitoring check\n")
+    out.push("CPU\n")
+    out.push("  model: ")
+    out.push(optional_text(move cpu.model))
+    out.push("\n")
+    out.push("  architecture: ")
+    out.push(cpu.architecture.label())
+    out.push("\n")
+    out.push("  physical cores: ")
+    out.push(optional_u32(cpu.physical_cores))
+    out.push("\n")
+    out.push("  logical processors: ")
+    out.push(std.text.show(cpu.logical_processors))
+    out.push("\n")
+    out.push("  nominal frequency: ")
+    match cpu.nominal_mhz {
+        .Some(mhz) => {
+            out.push(std.text.show(mhz))
+            out.push(" MHz\n")
+        },
+        .None => out.push("Unavailable\n"),
+    }
+    out.push("  current frequency: ")
+    match cpu_reading.current_mhz {
+        .Some(mhz) => {
+            out.push(std.text.show(mhz))
+            out.push(" MHz")
+            if cpu_reading.max_mhz is .Some(rated) {
+                out.push(" (rated ")
+                out.push(std.text.show(rated))
+                out.push(" MHz)")
+            }
+            out.push("\n")
+        },
+        .None => out.push("Unavailable\n"),
+    }
+    out.push("  usage: ")
+    match cpu_reading.usage_percent {
+        .Some(percent) => {
+            out.push(std.text.show(percent))
+            out.push("% (300 ms sample)\n")
+        },
+        .None => out.push("Unavailable\n"),
+    }
+    out.push("  temperature: ")
+    match cpu_reading.temperature_c {
+        .Some(celsius) => {
+            out.push(std.text.show(celsius))
+            out.push(" C (ACPI thermal zone, best effort)\n")
+        },
+        .None => out.push("Unavailable\n"),
+    }
+
+    let machine = detect.machine_info()
+    out.push("System\n")
+    out.push("  manufacturer: ")
+    match machine.manufacturer {
+        .Some(text) => out.push(text),
+        .None => out.push("Unavailable"),
+    }
+    out.push("\n  model: ")
+    match machine.model {
+        .Some(text) => out.push(text),
+        .None => out.push("Unavailable"),
+    }
+    out.push("\n  windows: ")
+    match machine.windows_product {
+        .Some(text) => out.push(text),
+        .None => out.push("Unavailable"),
+    }
+    out.push(" ")
+    match machine.windows_version {
+        .Some(text) => out.push(text),
+        .None => out.push("Unavailable"),
+    }
+    out.push(" build ")
+    match machine.windows_build {
+        .Some(text) => out.push(text),
+        .None => out.push("Unavailable"),
+    }
+    match machine.windows_ubr {
+        .Some(value) => {
+            out.push(".")
+            out.push(std.text.show(value))
+        },
+        .None => {},
+    }
+    out.push("\n  bios: ")
+    match machine.bios_vendor {
+        .Some(text) => out.push(text),
+        .None => out.push("Unavailable"),
+    }
+    out.push(" ")
+    match machine.bios_version {
+        .Some(text) => out.push(text),
+        .None => out.push("Unavailable"),
+    }
+    out.push(" (")
+    match machine.bios_date {
+        .Some(text) => out.push(text),
+        .None => out.push("Unavailable"),
+    }
+    out.push(")\n  board: ")
+    match machine.board_vendor {
+        .Some(text) => out.push(text),
+        .None => out.push("Unavailable"),
+    }
+    out.push(" ")
+    match machine.board_product {
+        .Some(text) => out.push(text),
+        .None => out.push("Unavailable"),
+    }
+    out.push("\n")
+
+    out.push("Power\n")
+    match power {
+        .Some(info) => {
+            out.push("  AC online: ")
+            match info.ac_online {
+                .Some(true) => out.push("yes\n"),
+                .Some(false) => out.push("no\n"),
+                .None => out.push("Unavailable\n"),
+            }
+            out.push("  battery present: ")
+            if info.battery_present {
+                out.push("yes\n")
+            } else {
+                out.push("no\n")
+            }
+            out.push("  charge: ")
+            match info.battery_percent {
+                .Some(percent) => {
+                    out.push(std.text.show(percent))
+                    out.push("%\n")
+                },
+                .None => out.push("Unavailable\n"),
+            }
+            out.push("  charging: ")
+            match info.charging {
+                .Some(true) => out.push("yes\n"),
+                .Some(false) => out.push("no\n"),
+                .None => out.push("Unavailable\n"),
+            }
+            out.push("  time remaining: ")
+            match info.battery_time_seconds {
+                .Some(seconds) => {
+                    out.push(std.text.show(seconds))
+                    out.push(" s\n")
+                },
+                .None => out.push("Unavailable\n"),
+            }
+            out.push("  design capacity: ")
+            match info.design_capacity_mwh {
+                .Some(value) => {
+                    out.push(std.text.show(value))
+                    out.push(" mWh\n")
+                },
+                .None => out.push("Unavailable\n"),
+            }
+            out.push("  full charge capacity: ")
+            match info.full_charge_capacity_mwh {
+                .Some(value) => {
+                    out.push(std.text.show(value))
+                    out.push(" mWh\n")
+                },
+                .None => out.push("Unavailable\n"),
+            }
+            out.push("  current capacity: ")
+            match info.current_capacity_mwh {
+                .Some(value) => {
+                    out.push(std.text.show(value))
+                    out.push(" mWh\n")
+                },
+                .None => out.push("Unavailable\n"),
+            }
+            out.push("  health: ")
+            match info.health_percent {
+                .Some(value) => {
+                    out.push(std.text.show(value))
+                    out.push("%\n")
+                },
+                .None => out.push("Unavailable\n"),
+            }
+            out.push("  power rate: ")
+            match info.rate_mw {
+                .Some(value) => {
+                    out.push(std.text.show(value))
+                    out.push(" mW\n")
+                },
+                .None => out.push("Unavailable\n"),
+            }
+            out.push("  voltage: ")
+            match info.voltage_mv {
+                .Some(value) => {
+                    out.push(std.text.show(value))
+                    out.push(" mV\n")
+                },
+                .None => out.push("Unavailable\n"),
+            }
+            out.push("  cycle count: ")
+            match info.cycle_count {
+                .Some(value) => {
+                    out.push(std.text.show(value))
+                    out.push("\n")
+                },
+                .None => out.push("Unavailable\n"),
+            }
+        },
+        .None => out.push("  Unavailable\n"),
+    }
+
+    out.push("Network\n")
+    if network.len() == 0u64 {
+        out.push("  no adapters detected\n")
+    }
+    for adapter in network {
+        out.push("  adapter: ")
+        out.push(adapter.name)
+        out.push(" (")
+        out.push(adapter.kind.label())
+        out.push(")\n")
+        out.push("    status: ")
+        if adapter.is_up {
+            out.push("up\n")
+        } else {
+            out.push("down\n")
+        }
+        out.push("    ipv4: ")
+        match adapter.ipv4 {
+            .Some(ip) => out.push(ip),
+            .None => out.push("Unavailable"),
+        }
+        out.push("\n    mac: ")
+        match adapter.mac {
+            .Some(mac_address) => out.push(mac_address),
+            .None => out.push("Unavailable"),
+        }
+        out.push("\n    link speed: ")
+        out.push(std.text.show(adapter.link_speed_bps))
+        out.push(" bps\n    received: ")
+        out.push(std.text.show(adapter.receive_bytes))
+        out.push(" bytes\n    transmitted: ")
+        out.push(std.text.show(adapter.transmit_bytes))
+        out.push(" bytes\n    download rate: ")
+        match adapter.download_bps {
+            .Some(rate) => {
+                out.push(std.text.show(rate / 1024.0))
+                out.push(" KiB/s\n")
+            },
+            .None => out.push("Unavailable\n"),
+        }
+        out.push("    upload rate: ")
+        match adapter.upload_bps {
+            .Some(rate) => {
+                out.push(std.text.show(rate / 1024.0))
+                out.push(" KiB/s\n")
+            },
+            .None => out.push("Unavailable\n"),
+        }
+    }
+
+    out.push("Memory\n")
+    match memory {
+        .Some(info) => {
+            out.push("  total: ")
+            out.push(format_gib(info.total_bytes))
+            out.push(" (")
+            out.push(std.text.show(info.total_bytes))
+            out.push(" bytes)\n")
+            out.push("  used: ")
+            out.push(format_gib(info.used_bytes))
+            out.push("\n")
+            out.push("  available: ")
+            out.push(format_gib(info.available_bytes))
+            out.push("\n")
+            out.push("  usage: ")
+            out.push(std.text.show(info.usage_percent))
+            out.push("%\n")
+        },
+        .None => out.push("  Unavailable\n"),
+    }
+
+    out.push("GPU\n")
+    if gpus.len() == 0u64 {
+        out.push("  no hardware adapters detected\n")
+    }
+    for adapter in gpus {
+        out.push("  adapter ")
+        out.push(std.text.show(adapter.index))
+        out.push(": ")
+        out.push(adapter.name)
+        out.push(" (")
+        out.push(adapter.vendor.label())
+        out.push(")\n")
+        out.push("    dedicated memory: ")
+        out.push(format_gib(adapter.dedicated_video_memory_bytes))
+        out.push("\n")
+        out.push("    shared memory: ")
+        out.push(format_gib(adapter.shared_system_memory_bytes))
+        out.push("\n")
+        out.push("    driver version: ")
+        match adapter.driver_version {
+            .Some(version) => out.push(version),
+            .None => out.push("Unavailable"),
+        }
+        out.push("\n    driver date: ")
+        match adapter.driver_date {
+            .Some(date) => out.push(date),
+            .None => out.push("Unavailable"),
+        }
+        out.push("\n")
+        out.push("    utilization: ")
+        match adapter.utilization_percent {
+            .Some(percent) => {
+                out.push(std.text.show(percent))
+                out.push("%\n")
+            },
+            .None => out.push("Unavailable\n"),
+        }
+        out.push("    memory used: ")
+        match adapter.memory_used_bytes {
+            .Some(bytes) => {
+                out.push(format_gib(bytes))
+                out.push("\n")
+            },
+            .None => out.push("Unavailable\n"),
+        }
+        out.push("    available memory: ")
+        match adapter.available_memory_bytes {
+            .Some(bytes) => {
+                out.push(format_gib(bytes))
+                out.push("\n")
+            },
+            .None => out.push("Unavailable\n"),
+        }
+        out.push("    temperature: ")
+        match adapter.temperature_c {
+            .Some(temp) => {
+                out.push(std.text.show(temp))
+                out.push(" C\n")
+            },
+            .None => out.push("Unavailable\n"),
+        }
+        out.push("    fan: ")
+        match adapter.fan_percent {
+            .Some(percent) => {
+                out.push(std.text.show(percent))
+                out.push("%\n")
+            },
+            .None => out.push("Unavailable\n"),
+        }
+    }
+
+    out.push("Storage\n")
+    if drives.len() == 0u64 {
+        out.push("  no drives detected\n")
+    }
+    for drive in drives {
+        out.push("  drive ")
+        out.push(drive.root)
+        out.push(" (")
+        out.push(drive.kind.label())
+        out.push(")\n")
+        out.push("    label: ")
+        match drive.label {
+            .Some(label) => out.push(label),
+            .None => out.push("Unavailable"),
+        }
+        out.push("\n    filesystem: ")
+        match drive.filesystem {
+            .Some(fs) => out.push(fs),
+            .None => out.push("Unavailable"),
+        }
+        out.push("\n    total: ")
+        match drive.total_bytes {
+            .Some(bytes) => out.push(format_gib(bytes)),
+            .None => out.push("Unavailable"),
+        }
+        out.push("\n    used: ")
+        match drive.used_bytes {
+            .Some(bytes) => out.push(format_gib(bytes)),
+            .None => out.push("Unavailable"),
+        }
+        out.push("\n    available: ")
+        match drive.available_bytes {
+            .Some(bytes) => out.push(format_gib(bytes)),
+            .None => out.push("Unavailable"),
+        }
+        out.push("\n    usage: ")
+        match drive.usage_percent {
+            .Some(percent) => {
+                out.push(std.text.show(percent))
+                out.push("%\n")
+            },
+            .None => out.push("Unavailable\n"),
+        }
+        out.push("    space status: ")
+        out.push(drive.space_status.label())
+        out.push("\n    physical disk: ")
+        match drive.physical_disk {
+            .Some(disk) => out.push(std.text.show(disk)),
+            .None => out.push("Unavailable"),
+        }
+        out.push("\n    physical model: ")
+        match drive.physical_model {
+            .Some(model) => out.push(model),
+            .None => out.push("Unavailable"),
+        }
+        out.push("\n    bus type: ")
+        out.push(drive.bus_type.label())
+        out.push("\n    read/write activity: ")
+        match drive.read_bytes_per_sec {
+            .Some(read_rate) => {
+                out.push("read ")
+                out.push(std.text.show(read_rate / 1048576.0))
+                out.push(" MiB/s")
+                match drive.write_bytes_per_sec {
+                    .Some(write_rate) => {
+                        out.push(", write ")
+                        out.push(std.text.show(write_rate / 1048576.0))
+                        out.push(" MiB/s")
+                    },
+                    .None => {},
+                }
+                out.push(" (~300 ms sample)\n")
+            },
+            .None => out.push("Unavailable\n"),
+        }
+        out.push("    health: ")
+        match drive.health {
+            .Some(health) => {
+                out.push(health.status.label())
+                out.push(" (")
+                out.push(health.source.label())
+                out.push(")")
+                if health.temperature_c is .Some(temp) {
+                    out.push(", temperature ")
+                    out.push(std.text.show(temp))
+                    out.push(" C")
+                }
+                if health.wear_percent is .Some(wear) {
+                    out.push(", wear ")
+                    out.push(std.text.show(wear))
+                    out.push("%")
+                }
+                if health.available_spare_percent is .Some(spare) {
+                    out.push(", spare ")
+                    out.push(std.text.show(spare))
+                    out.push("%")
+                }
+                if health.power_on_hours is .Some(hours) {
+                    out.push(", power-on ")
+                    out.push(std.text.show(hours))
+                    out.push(" h")
+                }
+                if health.media_errors is .Some(errors) {
+                    out.push(", media errors ")
+                    out.push(std.text.show(errors))
+                }
+                out.push("\n")
+            },
+            .None => out.push("Unavailable\n"),
+        }
+    }
+
+    out.push("Processes (top 10 by CPU, 300 ms sample)\n")
+    if process_list.len() == 0u64 {
+        out.push("  Unavailable\n")
+    }
+    let shown = if process_list.len() < 10u64 { process_list.len() } else { 10u64 }
+    for i in 0..shown {
+        let process = process_list[i]
+        out.push("  ")
+        out.push(process.name)
+        out.push(" (pid ")
+        out.push(std.text.show(process.pid))
+        out.push("): cpu ")
+        match process.cpu_percent {
+            .Some(percent) => {
+                out.push(std.text.show(percent))
+                out.push("%")
+            },
+            .None => out.push("Unavailable"),
+        }
+        out.push(", memory ")
+        match process.memory_percent {
+            .Some(percent) => {
+                out.push(std.text.show(percent))
+                out.push("%")
+            },
+            .None => out.push("Unavailable"),
+        }
+        out.push(", working set ")
+        match process.working_set_bytes {
+            .Some(bytes) => out.push(format_mib(bytes)),
+            .None => out.push("Unavailable"),
+        }
+        out.push("\n")
+    }
+    let cli_args = std.os.args()
+    if cli_args.len() > 0u64 {
+        let query = cli_args[0].clone()
+        let found = detect.search_processes(process_list, query)
+        out.push("Process search \"")
+        out.push(query)
+        out.push("\": ")
+        out.push(std.text.show(found.len()))
+        out.push(" match(es)\n")
+        for i in 0..found.len() {
+            let process = found[i]
+            out.push("  ")
+            out.push(process.name)
+            out.push(" (pid ")
+            out.push(std.text.show(process.pid))
+            out.push(")\n")
+        }
+    }
+    detect.sort_processes_by_memory(mut process_list)
+    out.push("Processes (top 5 by memory)\n")
+    let mem_shown = if process_list.len() < 5u64 { process_list.len() } else { 5u64 }
+    for i in 0..mem_shown {
+        let process = process_list[i]
+        out.push("  ")
+        out.push(process.name)
+        out.push(" (pid ")
+        out.push(std.text.show(process.pid))
+        out.push("): memory ")
+        match process.memory_percent {
+            .Some(percent) => {
+                out.push(std.text.show(percent))
+                out.push("%")
+            },
+            .None => out.push("Unavailable"),
+        }
+        out.push(", working set ")
+        match process.working_set_bytes {
+            .Some(bytes) => out.push(format_mib(bytes)),
+            .None => out.push("Unavailable"),
+        }
+        out.push("\n")
+    }
+    out.push("Process termination guard: ")
+    out.push(detect.terminate_process(4u32, true).label())
+    out.push("\n")
+
+    out.push("Diagnostics\n")
+    out.push("  overall: ")
+    match diagnostic_report.highest_severity() {
+        .Some(severity) => out.push(severity.label()),
+        .None => out.push("No issues detected"),
+    }
+    out.push("\n")
+    if diagnostic_report.findings.len() == 0u64 {
+        out.push("  no findings\n")
+    }
+    for finding in diagnostic_report.findings {
+        out.push("  [")
+        out.push(finding.severity.label())
+        out.push("] ")
+        out.push(finding.category.label())
+        out.push(": ")
+        out.push(finding.title)
+        out.push("\n    ")
+        out.push(finding.explanation)
+        out.push("\n    Recommendation: ")
+        out.push(finding.recommendation)
+        out.push("\n")
+    }
+
+    std.sys.Stdio.write_out(out)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, inspector.platform.WinSys, inspector.platform.GpuNative, inspector.platform.StorageNative, inspector.platform.ProcessNative, inspector.platform.NetworkNative, inspector.platform.PowerNative, inspector.platform.ThermalNative, inspector.platform.CpuCoreNative } {
+        try {
+            write_report()?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => 1u8,
+        }
+    }
+}
+
+
+
+
+
+
+

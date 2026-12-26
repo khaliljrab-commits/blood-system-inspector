@@ -1,0 +1,139 @@
+/// Windows network adapter detection and rate calculation.
+namespace inspector.detect
+
+@derive(Copy, Eq)
+pub enum NetworkKind {
+    Ethernet,
+    Wifi,
+    Ppp,
+    Tunnel,
+    Other,
+    Unknown,
+}
+
+pub fn NetworkKind.label(kind: NetworkKind) -> str {
+    match kind {
+        .Ethernet => "Ethernet",
+        .Wifi => "Wi-Fi",
+        .Ppp => "PPP",
+        .Tunnel => "Tunnel / VPN",
+        .Other => "Network",
+        .Unknown => "Unknown",
+    }
+}
+
+pub fn network_kind_from_type(if_type: u32) -> NetworkKind {
+    if if_type == 6u32 {
+        .Ethernet
+    } else if if_type == 71u32 {
+        .Wifi
+    } else if if_type == 23u32 {
+        .Ppp
+    } else if if_type == 131u32 {
+        .Tunnel
+    } else if if_type == 0u32 {
+        .Unknown
+    } else {
+        .Other
+    }
+}
+
+pub struct NetworkAdapter {
+    pub name: str
+    pub mac: Option<str>
+    pub ipv4: Option<str>
+    pub kind: NetworkKind
+    pub is_up: bool
+    pub link_speed_bps: u64
+    pub receive_bytes: u64
+    pub transmit_bytes: u64
+}
+
+@derive(Copy)
+pub struct NetworkRates {
+    pub download_bps: f64
+    pub upload_bps: f64
+}
+
+pub fn network_rate_between(
+    previous_rx: u64,
+    previous_tx: u64,
+    current_rx: u64,
+    current_tx: u64,
+    elapsed_seconds: f64,
+) -> Option<NetworkRates> {
+    if elapsed_seconds <= 0.0 || current_rx < previous_rx || current_tx < previous_tx {
+        return Option.None
+    }
+    Option.Some(NetworkRates {
+        download_bps: (current_rx - previous_rx).to_f64() / elapsed_seconds,
+        upload_bps: (current_tx - previous_tx).to_f64() / elapsed_seconds,
+    })
+}
+
+priv fn decode_network_text(buf: [u8], n: i32) -> Option<str> {
+    if n <= 0i32 {
+        return Option.None
+    }
+    let len = n.to_u64()
+    if len > 512u64 {
+        return Option.None
+    }
+    let parsed: Option<str> = try {
+        Option.Some(std.text.from_utf8_slice(buf[0..len])?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+    match parsed {
+        .Some(text) => {
+            let trimmed = text.trim()
+            if trimmed.is_empty() {
+                Option.None
+            } else {
+                Option.Some(trimmed)
+            }
+        },
+        .None => Option.None,
+    }
+}
+
+priv fn network_adapter_text(index: i32, field: u8) -> Option<str> needs { inspector.platform.NetworkNative } {
+    let buf: [u8; 512] = [0u8; 512]
+    let n = if field == 0u8 {
+        inspector.platform.NetworkNative.name(index, buf, 512u32)
+    } else if field == 1u8 {
+        inspector.platform.NetworkNative.mac(index, buf, 512u32)
+    } else {
+        inspector.platform.NetworkNative.ipv4(index, buf, 512u32)
+    }
+    decode_network_text(buf, n)
+}
+
+/// Enumerates Ethernet, Wi-Fi, PPP, and tunnel adapters with cumulative byte counters.
+pub fn network_adapters() -> Option<Vec<NetworkAdapter>> needs { inspector.platform.NetworkNative } {
+    let count = inspector.platform.NetworkNative.refresh()
+    if count < 0i32 {
+        return Option.None
+    }
+    let adapters = Vec.with_capacity<NetworkAdapter>(count.to_u64())
+    for i in 0i32..count {
+        let name = match network_adapter_text(i, 0u8) {
+            .Some(text) => text,
+            .None => "Network adapter",
+        }
+        let if_type = inspector.platform.NetworkNative.if_type(i)
+        let oper_status = inspector.platform.NetworkNative.oper_status(i)
+        adapters.push(NetworkAdapter {
+            name,
+            mac: network_adapter_text(i, 1u8),
+            ipv4: network_adapter_text(i, 2u8),
+            kind: network_kind_from_type(if_type),
+            is_up: oper_status == 1u32,
+            link_speed_bps: inspector.platform.NetworkNative.link_speed_bps(i),
+            receive_bytes: inspector.platform.NetworkNative.receive_bytes(i),
+            transmit_bytes: inspector.platform.NetworkNative.transmit_bytes(i),
+        })
+    }
+    Option.Some(adapters)
+}
+

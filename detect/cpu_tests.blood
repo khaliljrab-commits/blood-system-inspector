@@ -1,0 +1,60 @@
+namespace inspector.detect
+
+test "architecture word mapping" {
+    assert architecture_from_word(9u16) == .X86_64
+    assert architecture_from_word(12u16) == .Arm64
+    assert architecture_from_word(0u16) == .X86
+    assert architecture_from_word(123u16) == .Unknown
+}
+
+test "usage calculation from counter deltas" {
+    // idle delta 300, kernel delta 400, user delta 600 => 300 / 1000 idle => 70% busy
+    let before = CpuTimes { idle_ticks: 1000u64, kernel_ticks: 1500u64, user_ticks: 500u64 }
+    let after = CpuTimes { idle_ticks: 1300u64, kernel_ticks: 1900u64, user_ticks: 1100u64 }
+    match cpu_usage_percent(before, after) {
+        .Some(value) => {
+            let delta = value - 70.0
+            assert delta > -0.001 && delta < 0.001
+        },
+        .None => assert false,
+    }
+}
+
+test "usage calculation rejects invalid deltas" {
+    let a = CpuTimes { idle_ticks: 100u64, kernel_ticks: 200u64, user_ticks: 100u64 }
+    assert cpu_usage_percent(a, a).is_none()
+    let backwards = CpuTimes { idle_ticks: 99u64, kernel_ticks: 200u64, user_ticks: 100u64 }
+    assert cpu_usage_percent(a, backwards).is_none()
+}
+
+test "usage calculation clamps to 100 percent" {
+    // idle stays flat while busy time grows
+    let before = CpuTimes { idle_ticks: 100u64, kernel_ticks: 100u64, user_ticks: 100u64 }
+    let after = CpuTimes { idle_ticks: 100u64, kernel_ticks: 200u64, user_ticks: 300u64 }
+    match cpu_usage_percent(before, after) {
+        .Some(value) => assert value == 100.0,
+        .None => assert false,
+    }
+}
+
+test "real cpu detection" {
+    provide { inspector.platform.WinSys } {
+        let info = cpu_info()
+        assert info.architecture is .X86_64
+        assert info.logical_processors >= 1u32
+        if info.physical_cores is .Some(cores) {
+            assert cores >= 1u32 && cores <= info.logical_processors
+        }
+        if info.model is .Some(model) {
+            assert !model.is_empty()
+        }
+        if info.nominal_mhz is .Some(mhz) {
+            assert mhz > 0u32
+        }
+        assert cpu_times().is_some()
+        if cpu_frequency() is .Some(freq) {
+            assert freq.max_mhz > 0u32
+            assert freq.current_mhz > 0u32
+        }
+    }
+}

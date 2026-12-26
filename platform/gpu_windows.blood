@@ -1,0 +1,19 @@
+/// FFI surface for the minimal GPU native shim (`native/gpu_win.c`).
+namespace inspector.platform
+
+/// COM/DXGI, PDH, and optional NVML queries through the C shim.
+/// Query calls that block briefly for PDH sampling are not marked shareable yet.
+pub shareable extern service GpuNative {
+    fn adapter_count() -> i32 = "inspector_gpu_count";
+    fn adapter_name(index: i32, @ptr buf: [u8], cap: u32) -> i32 = "inspector_gpu_name";
+    fn adapter_vendor_id(index: i32) -> u32 = "inspector_gpu_vendor_id";
+    fn adapter_device_id(index: i32) -> u32 = "inspector_gpu_device_id";
+    fn dedicated_video_memory(index: i32) -> u64 = "inspector_gpu_dedicated_video_memory";
+    fn shared_system_memory(index: i32) -> u64 = "inspector_gpu_shared_system_memory";
+    fn driver_version(index: i32, @ptr buf: [u8], cap: u32) -> i32 = "inspector_gpu_driver_version";
+    fn driver_date(index: i32, @ptr buf: [u8], cap: u32) -> i32 = "inspector_gpu_driver_date";
+    fn utilization(index: i32, mut out_percent: f64) -> i32 = "inspector_gpu_utilization";
+    fn memory_usage(index: i32, mut out_bytes: u64) -> i32 = "inspector_gpu_memory_usage";
+    fn temperature(index: i32, mut out_celsius: f64) -> i32 = "inspector_gpu_temperature";
+    fn fan(index: i32, mut out_percent: u32) -> i32 = "inspector_gpu_fan";
+}

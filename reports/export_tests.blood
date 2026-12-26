@@ -1,0 +1,124 @@
+namespace inspector.reports
+
+priv fn export_sample_machine() -> inspector.detect.MachineInfo {
+    inspector.detect.MachineInfo {
+        windows_product: Option.Some("Windows 11 <Test> & Co"),
+        windows_version: Option.Some("24H2"),
+        windows_build: Option.Some("26100"),
+        windows_ubr: Option.Some(1u32),
+        manufacturer: Option.Some("Test Maker"),
+        model: Option.Some("Test Board"),
+        bios_vendor: Option.Some("Test BIOS"),
+        bios_version: Option.Some("1.0"),
+        bios_date: Option.Some("01-01-2025"),
+        board_vendor: Option.Some("Test Board Vendor"),
+        board_product: Option.Some("Test Board Product"),
+    }
+}
+
+priv fn export_sample_cpu() -> inspector.detect.CpuInfo {
+    inspector.detect.CpuInfo {
+        model: Option.Some("Test CPU"),
+        architecture: .X86_64,
+        physical_cores: Option.Some(4u32),
+        logical_processors: 8u32,
+        nominal_mhz: Option.Some(2000u32),
+    }
+}
+
+priv fn export_sample_snapshot() -> inspector.monitor.SystemSnapshot {
+    inspector.monitor.SystemSnapshot {
+        timestamp_ms: 12345u64,
+        elapsed_ms: 1000u64,
+        cpu: inspector.monitor.CpuReading {
+            usage_percent: Option.Some(42.5),
+            current_mhz: Option.Some(2100u32),
+            max_mhz: Option.Some(2100u32),
+            temperature_c: Option.Some(61.25),
+        },
+        per_core_cpu: Vec.with_capacity<f32>(0u64),
+        memory: Option.Some(inspector.detect.MemoryInfo {
+            total_bytes: 16000000000u64,
+            available_bytes: 6000000000u64,
+            used_bytes: 10000000000u64,
+            usage_percent: 62.5,
+        }),
+        power: Option.Some(inspector.detect.PowerInfo {
+            ac_online: Option.Some(true),
+            battery_present: true,
+            battery_percent: Option.Some(87u8),
+            charging: Option.Some(false),
+            battery_time_seconds: Option.Some(7200u64),
+            design_capacity_mwh: Option.Some(50000u64),
+            full_charge_capacity_mwh: Option.Some(47000u64),
+            current_capacity_mwh: Option.Some(41000u64),
+            health_percent: Option.Some(94.0),
+            cycle_count: Option.Some(200u32),
+            voltage_mv: Option.Some(12000u32),
+            rate_mw: Option.Some(-9000i32),
+        }),
+        network: Vec.with_capacity<inspector.monitor.NetworkReading>(0u64),
+        gpus: Vec.with_capacity<inspector.monitor.GpuReading>(0u64),
+        drives: Vec.with_capacity<inspector.monitor.DriveReading>(0u64),
+        processes: Vec.with_capacity<inspector.detect.ProcessInfo>(0u64),
+    }
+}
+
+priv fn export_sample_report() -> inspector.diagnostics.DiagnosticReport {
+    let findings = Vec.with_capacity<inspector.diagnostics.DiagnosticFinding>(1u64)
+    findings.push(inspector.diagnostics.DiagnosticFinding {
+        category: .UnusualProcess,
+        severity: .Medium,
+        title: "Bad <tag> & \"quotes\"",
+        explanation: "line1\n\"q\" \\ end",
+        recommendation: "ok <safe>",
+        process_name: Option.Some("foo.exe"),
+    })
+    inspector.diagnostics.DiagnosticReport { generated_at_unix: 1798216566i64, findings: findings }
+}
+
+test "report export folder resolution" {
+    assert resolve_report_folder("", Option.Some("C:\\Users\\Tester")) == "C:\\Users\\Tester"
+    assert resolve_report_folder("  D:\\Exports\\Insp  ", Option.Some("C:\\Users\\Tester")) == "D:\\Exports\\Insp"
+    assert resolve_report_folder("   ", Option.None).is_empty()
+    assert resolve_report_folder("", Option.Some("  C:\\Users\\Slash\\  ")) == "C:\\Users\\Slash\\"
+}
+
+test "html report renders sections and escapes markup" {
+    let snapshot = export_sample_snapshot()
+    let report = export_sample_report()
+    let html = render_html(report, export_sample_cpu(), export_sample_machine(), snapshot)
+    assert html.starts_with("<!doctype html>")
+    assert html.contains("BLOOD <span>System Inspector</span>")
+    assert html.contains("61.3 C (ACPI zone)")
+    assert html.contains("42.5%")
+    assert html.contains("Bad &lt;tag&gt; &amp; &quot;quotes&quot;")
+    assert !html.contains("Bad <tag>")
+    assert html.contains("Windows 11 &lt;Test&gt; &amp; Co")
+    assert html.contains("Recommendation: ok &lt;safe&gt;")
+    assert html.contains("Diagnostics")
+    assert html.contains("Power")
+    assert html.contains("Network")
+    assert html.ends_with("</html>\n")
+}
+
+test "json report is structured and escapes strings" {
+    let snapshot = export_sample_snapshot()
+    let report = export_sample_report()
+    let json = render_json(report, export_sample_cpu(), export_sample_machine(), snapshot)
+    assert json.contains("\"schema\": \"blood-system-inspector/report/v1\"")
+    assert json.contains("\"generated_at_unix\": 1798216566")
+    assert json.contains("\"model\": \"Test CPU\"")
+    assert json.contains("\"temperature_c\": 61.25")
+    assert json.contains("\"temperature_source\": \"acpi_thermal_zone\"")
+    assert json.contains("\"title\": \"Bad <tag> & \\\"quotes\\\"\"")
+    assert json.contains("\"explanation\": \"line1\\n\\\"q\\\" \\\\ end\"")
+    assert json.contains("\"process_name\": \"foo.exe\"")
+    assert json.contains("\"overall_severity\": \"Medium\"")
+    assert json.contains("\"windows_ubr\": 1")
+    assert json.contains("\"health_percent\": 94.0")
+    assert json.contains("\"rate_mw\": -9000")
+    assert json.ends_with("}\n")
+}
+
+

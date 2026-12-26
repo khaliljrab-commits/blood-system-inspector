@@ -1,0 +1,434 @@
+/// Storage detection: logical volumes, capacity, activity counters, SMART/NVMe health, and low-space classification.
+namespace inspector.detect
+
+pub const CRITICAL_FREE_BYTES: u64 = 2147483648u64
+pub const LOW_FREE_BYTES: u64 = 10737418240u64
+pub const CRITICAL_FREE_PERCENT: f64 = 5.0
+pub const LOW_FREE_PERCENT: f64 = 10.0
+
+@derive(Copy, Eq)
+pub enum DriveKind {
+    Fixed,
+    Removable,
+    Remote,
+    CdRom,
+    RamDisk,
+    Unknown,
+}
+
+pub fn DriveKind.label(kind: DriveKind) -> str {
+    match kind {
+        .Fixed => "Fixed",
+        .Removable => "Removable",
+        .Remote => "Remote",
+        .CdRom => "CD-ROM",
+        .RamDisk => "RAM disk",
+        .Unknown => "Unknown",
+    }
+}
+
+pub fn drive_kind_from_code(code: u32) -> DriveKind {
+    if code == 3u32 {
+        .Fixed
+    } else if code == 2u32 {
+        .Removable
+    } else if code == 4u32 {
+        .Remote
+    } else if code == 5u32 {
+        .CdRom
+    } else if code == 6u32 {
+        .RamDisk
+    } else {
+        .Unknown
+    }
+}
+
+@derive(Copy, Eq)
+pub enum SpaceStatus {
+    Ok,
+    Low,
+    Critical,
+    Unknown,
+}
+
+pub fn SpaceStatus.label(status: SpaceStatus) -> str {
+    match status {
+        .Ok => "OK",
+        .Low => "Low",
+        .Critical => "Critical",
+        .Unknown => "Unknown",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum BusType {
+    Nvme,
+    Sata,
+    Ata,
+    Usb,
+    Scsi,
+    Sas,
+    Raid,
+    Virtual,
+    Other,
+    Unknown,
+}
+
+pub fn BusType.label(bus: BusType) -> str {
+    match bus {
+        .Nvme => "NVMe",
+        .Sata => "SATA",
+        .Ata => "ATA",
+        .Usb => "USB",
+        .Scsi => "SCSI",
+        .Sas => "SAS",
+        .Raid => "RAID",
+        .Virtual => "Virtual",
+        .Other => "Other",
+        .Unknown => "Unknown",
+    }
+}
+
+pub fn bus_type_from_code(code: u32) -> BusType {
+    if code == 17u32 {
+        .Nvme
+    } else if code == 11u32 {
+        .Sata
+    } else if code == 3u32 {
+        .Ata
+    } else if code == 7u32 {
+        .Usb
+    } else if code == 1u32 {
+        .Scsi
+    } else if code == 10u32 {
+        .Sas
+    } else if code == 8u32 {
+        .Raid
+    } else if code == 14u32 || code == 15u32 || code == 16u32 {
+        .Virtual
+    } else if code == 0u32 || code == 0xFFFFFFFFu32 {
+        .Unknown
+    } else {
+        .Other
+    }
+}
+
+@derive(Copy, Eq)
+pub enum HealthStatus {
+    Healthy,
+    Warning,
+    Failing,
+    Unavailable,
+}
+
+pub fn HealthStatus.label(status: HealthStatus) -> str {
+    match status {
+        .Healthy => "Healthy",
+        .Warning => "Warning",
+        .Failing => "Failing",
+        .Unavailable => "Unavailable",
+    }
+}
+
+@derive(Copy, Eq)
+pub enum HealthSource {
+    NvmeSmart,
+    AtaSmart,
+    None,
+}
+
+pub fn HealthSource.label(source: HealthSource) -> str {
+    match source {
+        .NvmeSmart => "NVMe SMART",
+        .AtaSmart => "ATA SMART",
+        .None => "None",
+    }
+}
+
+@derive(Copy)
+pub struct DriveHealth {
+    pub status: HealthStatus
+    pub source: HealthSource
+    pub temperature_c: Option<f64>
+    pub wear_percent: Option<u8>
+    pub available_spare_percent: Option<u8>
+    pub power_on_hours: Option<u64>
+    pub media_errors: Option<u64>
+}
+
+pub fn health_unavailable() -> DriveHealth {
+    DriveHealth {
+        status: .Unavailable,
+        source: .None,
+        temperature_c: Option.None,
+        wear_percent: Option.None,
+        available_spare_percent: Option.None,
+        power_on_hours: Option.None,
+        media_errors: Option.None,
+    }
+}
+
+pub fn ata_health_from_predict(predict_failure: u32) -> DriveHealth {
+    DriveHealth {
+        status: if predict_failure != 0u32 { .Failing } else { .Healthy },
+        source: .AtaSmart,
+        temperature_c: Option.None,
+        wear_percent: Option.None,
+        available_spare_percent: Option.None,
+        power_on_hours: Option.None,
+        media_errors: Option.None,
+    }
+}
+
+/// Parses the 512-byte NVMe SMART / Health Information log page (NVMe 1.4+).
+pub fn nvme_health_from_log(log: [u8]) -> DriveHealth {
+    if log.len() < 512u64 {
+        return health_unavailable()
+    }
+    let critical = log[0]
+    let temp_raw = log[1].to_u32() | (log[2].to_u32() << 8u32)
+    let spare = log[3]
+    let threshold = log[4]
+    let used = log[5]
+    let critical_failure_bits = critical & 0x0Du8
+    let warning_bits = critical & 0x12u8
+    let status = if critical_failure_bits != 0u8 {
+        HealthStatus.Failing
+    } else if warning_bits != 0u8
+        || used >= 100u8
+        || (threshold > 0u8 && spare <= threshold)
+    {
+        HealthStatus.Warning
+    } else {
+        HealthStatus.Healthy
+    }
+    DriveHealth {
+        status,
+        source: .NvmeSmart,
+        temperature_c: if temp_raw > 0u32 { Option.Some(temp_raw.to_f64() - 273.15) } else { Option.None },
+        wear_percent: Option.Some(used),
+        available_spare_percent: Option.Some(spare),
+        power_on_hours: Option.Some(inspector.platform.le_u64(log, 128u64)),
+        media_errors: Option.Some(inspector.platform.le_u64(log, 160u64)),
+    }
+}
+
+/// Classifies free space using byte and percentage guards.
+pub fn classify_free_space(total_bytes: u64, free_bytes: u64) -> SpaceStatus {
+    if total_bytes == 0u64 {
+        return .Unknown
+    }
+    let free = if free_bytes > total_bytes { total_bytes } else { free_bytes }
+    let free_percent = free.to_f64() / total_bytes.to_f64() * 100.0
+    if free <= CRITICAL_FREE_BYTES || free_percent <= CRITICAL_FREE_PERCENT {
+        .Critical
+    } else if free <= LOW_FREE_BYTES || free_percent <= LOW_FREE_PERCENT {
+        .Low
+    } else {
+        .Ok
+    }
+}
+
+pub fn used_and_percent(total_bytes: u64, available_bytes: u64) -> (u64, f64) {
+    let available = if available_bytes > total_bytes { total_bytes } else { available_bytes }
+    let used = total_bytes - available
+    let percent = if total_bytes == 0u64 {
+        0.0
+    } else {
+        used.to_f64() / total_bytes.to_f64() * 100.0
+    }
+    (used, percent)
+}
+
+@derive(Copy, Eq)
+pub struct DiskIoCounters {
+    pub read_bytes: u64
+    pub write_bytes: u64
+    pub read_count: u64
+    pub write_count: u64
+}
+
+@derive(Copy)
+pub struct DiskActivity {
+    pub read_bytes_per_sec: f64
+    pub write_bytes_per_sec: f64
+    pub read_iops: f64
+    pub write_iops: f64
+}
+
+/// Computes rates from two cumulative `IOCTL_DISK_PERFORMANCE` snapshots.
+pub fn disk_activity_between(previous: DiskIoCounters, current: DiskIoCounters, elapsed_seconds: f64) -> Option<DiskActivity> {
+    if elapsed_seconds <= 0.0 {
+        return Option.None
+    }
+    if current.read_bytes < previous.read_bytes
+        || current.write_bytes < previous.write_bytes
+        || current.read_count < previous.read_count
+        || current.write_count < previous.write_count
+    {
+        return Option.None
+    }
+    Option.Some(DiskActivity {
+        read_bytes_per_sec: (current.read_bytes - previous.read_bytes).to_f64() / elapsed_seconds,
+        write_bytes_per_sec: (current.write_bytes - previous.write_bytes).to_f64() / elapsed_seconds,
+        read_iops: (current.read_count - previous.read_count).to_f64() / elapsed_seconds,
+        write_iops: (current.write_count - previous.write_count).to_f64() / elapsed_seconds,
+    })
+}
+
+pub struct DriveInfo {
+    pub index: i32
+    pub root: str
+    pub label: Option<str>
+    pub filesystem: Option<str>
+    pub kind: DriveKind
+    pub total_bytes: Option<u64>
+    pub available_bytes: Option<u64>
+    pub used_bytes: Option<u64>
+    pub usage_percent: Option<f64>
+    pub space_status: SpaceStatus
+    pub io: Option<DiskIoCounters>
+    pub physical_disk: Option<u32>
+    pub physical_model: Option<str>
+    pub bus_type: BusType
+    pub health: Option<DriveHealth>
+}
+
+priv fn decode_text(buf: [u8], n: i32) -> Option<str> {
+    if n <= 0i32 {
+        return Option.None
+    }
+    let len = n.to_u64()
+    if len > 512u64 {
+        return Option.None
+    }
+    let parsed: Option<str> = try {
+        Option.Some(std.text.from_utf8_slice(buf[0..len])?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+    match parsed {
+        .Some(text) => {
+            let trimmed = text.trim()
+            if trimmed.is_empty() {
+                Option.None
+            } else {
+                Option.Some(trimmed)
+            }
+        },
+        .None => Option.None,
+    }
+}
+
+priv fn drive_root_text(index: i32) -> str needs { inspector.platform.StorageNative } {
+    let buf: [u8; 512] = [0u8; 512]
+    let n = inspector.platform.StorageNative.drive_root(index, buf, 512u32)
+    match decode_text(buf, n) {
+        .Some(text) => text,
+        .None => "Unavailable",
+    }
+}
+
+priv fn drive_label_text(index: i32) -> Option<str> needs { inspector.platform.StorageNative } {
+    let buf: [u8; 512] = [0u8; 512]
+    let n = inspector.platform.StorageNative.drive_label(index, buf, 512u32)
+    decode_text(buf, n)
+}
+
+priv fn drive_filesystem_text(index: i32) -> Option<str> needs { inspector.platform.StorageNative } {
+    let buf: [u8; 512] = [0u8; 512]
+    let n = inspector.platform.StorageNative.drive_filesystem(index, buf, 512u32)
+    decode_text(buf, n)
+}
+
+priv fn physical_model_text(device: i32) -> Option<str> needs { inspector.platform.StorageNative } {
+    let buf: [u8; 512] = [0u8; 512]
+    let n = inspector.platform.StorageNative.physical_model(device, buf, 512u32)
+    decode_text(buf, n)
+}
+
+priv fn health_for_physical(device: i32, bus: BusType) -> Option<DriveHealth> needs { inspector.platform.StorageNative } {
+    let log_buf: [u8; 512] = [0u8; 512]
+    if bus == .Nvme {
+        let ok = inspector.platform.StorageNative.physical_nvme_health(device, log_buf, 512u32)
+        if ok != 0i32 {
+            return Option.Some(nvme_health_from_log(log_buf))
+        }
+    }
+    let predict: u32 = 0u32
+    let ok_predict = inspector.platform.StorageNative.physical_predict_failure(device, mut predict)
+    if ok_predict != 0i32 {
+        Option.Some(ata_health_from_predict(predict))
+    } else {
+        Option.None
+    }
+}
+
+pub fn drive_io_counters(index: i32) -> Option<DiskIoCounters> needs { inspector.platform.StorageNative } {
+    let read_bytes: u64 = 0u64
+    let write_bytes: u64 = 0u64
+    let read_count: u64 = 0u64
+    let write_count: u64 = 0u64
+    let ok = inspector.platform.StorageNative.drive_io(index, mut read_bytes, mut write_bytes, mut read_count, mut write_count)
+    if ok == 0i32 {
+        return Option.None
+    }
+    Option.Some(DiskIoCounters { read_bytes, write_bytes, read_count, write_count })
+}
+
+/// Enumerates logical drives with capacity, usage, activity counters, and health where supported.
+pub fn storage_drives() -> Option<Vec<DriveInfo>> needs { inspector.platform.StorageNative } {
+    let count = inspector.platform.StorageNative.drive_count()
+    if count < 0i32 {
+        return Option.None
+    }
+    let drives = Vec.with_capacity<DriveInfo>(count.to_u64())
+    for i in 0i32..count {
+        let root = drive_root_text(i)
+        let kind = drive_kind_from_code(inspector.platform.StorageNative.drive_kind(i))
+
+        let total: u64 = 0u64
+        let available: u64 = 0u64
+        let total_free: u64 = 0u64
+        let has_space = inspector.platform.StorageNative.drive_space(i, mut total, mut available, mut total_free) != 0i32
+        let space_values: (Option<u64>, Option<u64>, Option<u64>, Option<f64>, SpaceStatus) = if has_space {
+            let (used, percent) = used_and_percent(total, available)
+            let status = classify_free_space(total, available)
+            (Option.Some(total), Option.Some(available), Option.Some(used), Option.Some(percent), status)
+        } else {
+            (Option.None, Option.None, Option.None, Option.None, SpaceStatus.Unknown)
+        }
+        let (total_opt, available_opt, used_opt, percent_opt, space_status) = space_values
+
+        let io = drive_io_counters(i)
+
+        let device: i32 = -1i32
+        let partition: i32 = -1i32
+        let has_physical = inspector.platform.StorageNative.drive_physical(i, mut device, mut partition) != 0i32
+        let physical_disk: Option<u32> = if has_physical { Option.Some(device.to_u32()) } else { Option.None }
+        let physical_model: Option<str> = if has_physical { physical_model_text(device) } else { Option.None }
+        let bus_code = if has_physical { inspector.platform.StorageNative.physical_bus_type(device) } else { 0xFFFFFFFFu32 }
+        let bus_type = bus_type_from_code(bus_code)
+        let health: Option<DriveHealth> = if has_physical { health_for_physical(device, bus_type) } else { Option.None }
+
+        drives.push(DriveInfo {
+            index: i,
+            root,
+            label: drive_label_text(i),
+            filesystem: drive_filesystem_text(i),
+            kind,
+            total_bytes: total_opt,
+            available_bytes: available_opt,
+            used_bytes: used_opt,
+            usage_percent: percent_opt,
+            space_status,
+            io,
+            physical_disk,
+            physical_model,
+            bus_type,
+            health,
+        })
+    }
+    Option.Some(drives)
+}
+

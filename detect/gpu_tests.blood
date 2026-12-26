@@ -1,0 +1,46 @@
+namespace inspector.detect
+
+test "gpu vendor id mapping" {
+    assert vendor_from_id(0x10DEu32) == .Nvidia
+    assert vendor_from_id(0x1002u32) == .Amd
+    assert vendor_from_id(0x8086u32) == .Intel
+    assert vendor_from_id(0x1414u32) == .Microsoft
+    assert vendor_from_id(0x9999u32) == .Other
+}
+
+test "available video memory calculation" {
+    assert available_video_memory_bytes(100u64, Option.Some(40u64)) == Option.Some(60u64)
+    assert available_video_memory_bytes(100u64, Option.Some(140u64)) == Option.Some(0u64)
+    assert available_video_memory_bytes(100u64, Option.None) == Option.None
+}
+
+test "real gpu detection" {
+    provide { inspector.platform.GpuNative } {
+        match gpu_adapters() {
+            .Some(adapters) => {
+                assert adapters.len() >= 1u64
+                for adapter in adapters {
+                    assert adapter.vendor_id != 0u32
+                    assert adapter.device_id != 0u32
+                    assert !adapter.name.is_empty()
+                    let sensors = gpu_sensors(adapter.index)
+                    if sensors.utilization_percent is .Some(percent) {
+                        assert percent >= 0.0 && percent <= 100.0
+                    }
+                    if sensors.memory_used_bytes is .Some(used) {
+                        assert used <= adapter.dedicated_video_memory_bytes
+                            || adapter.vendor == .Amd
+                            || adapter.vendor == .Intel
+                    }
+                    if sensors.temperature_c is .Some(temp) {
+                        assert temp > -50.0 && temp < 200.0
+                    }
+                    if sensors.fan_percent is .Some(percent) {
+                        assert percent <= 100u32
+                    }
+                }
+            },
+            .None => assert false,
+        }
+    }
+}

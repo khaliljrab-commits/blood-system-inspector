@@ -1,0 +1,22 @@
+/// Best-effort CPU thermal-zone temperature: the ACPI thermal zone Windows exposes
+/// through PDH (typically \_TZ.THRM). This is not a direct CPU die sensor reading.
+namespace inspector.detect
+
+/// Rejects implausible readings so callers can show `Unavailable` instead of garbage.
+pub fn valid_cpu_temperature(celsius: f64) -> Option<f64> {
+    if celsius > -20.0 && celsius < 150.0 {
+        Option.Some(celsius)
+    } else {
+        Option.None
+    }
+}
+
+/// Returns the ACPI thermal-zone temperature in Celsius, or `None` when no zone is exposed.
+pub fn cpu_temperature() -> Option<f64> needs { inspector.platform.ThermalNative } {
+    let celsius: f64 = 0.0
+    let ok = inspector.platform.ThermalNative.read(mut celsius) != 0i32
+    if !ok {
+        return Option.None
+    }
+    valid_cpu_temperature(celsius)
+}

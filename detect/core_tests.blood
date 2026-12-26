@@ -1,0 +1,27 @@
+namespace inspector.detect
+
+test "per-core usage is bounded and matches the reported core count" {
+    provide { inspector.platform.CpuCoreNative } {
+        let count = cpu_core_count()
+        assert count >= 1u64
+        match per_core_usage() {
+            .Some(percents) => {
+                assert percents.len() == count
+                for value in percents {
+                    assert value >= 0.0 && value <= 100.0
+                }
+                // second refresh uses real deltas
+                match per_core_usage() {
+                    .Some(next) => {
+                        assert next.len() == count
+                        for value in next {
+                            assert value >= 0.0 && value <= 100.0
+                        }
+                    },
+                    .None => assert per_core_usage().is_none(),
+                }
+            },
+            .None => assert per_core_usage().is_none(),
+        }
+    }
+}

@@ -1,0 +1,191 @@
+/// Compact always-on-top mini monitor drawn while `AppState.mini_mode` is active.
+/// The window is resized natively to about 468x360 logical points; this layout fits that
+/// client area with four live tiles, two 60-sample charts, and an alert status line.
+namespace inspector.app
+
+pub struct MiniTileSpec {
+    pub label: str
+    pub value: str
+    pub detail: str
+    pub accent: ui.Color
+}
+
+priv fn mini_metric_tile(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: MiniTileSpec,
+    p: Palette,
+) {
+    let tile_st = v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 2.0,
+        pad: ui.Insets.xy(10.0, 7.0),
+    })
+    let label_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(p.muted) })
+    let value_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_BOLD), color: .Some(p.text) })
+    let detail_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(p.muted) })
+    let dot_st = v.style(ui.Style { bg: .Some(spec.accent), radius: 4.0 })
+    v.col(key, ui.Box { style: tile_st, w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        v.row("label-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            v.rect("dot", ui.Box { style: dot_st, w: .Fixed(6.0), h: .Fixed(6.0) })
+            v.text("label", spec.label, label_st)
+        }
+        v.text("value", spec.value, value_st)
+        v.text("detail", spec.detail, detail_st)
+    }
+}
+
+priv fn mini_alert_state(s: AppState, p: Palette) -> (str, ui.Color) {
+    if s.snapshot is .None {
+        return ("Waiting for the first sample...", p.muted)
+    }
+    if !s.alerts_enabled {
+        return ("Alerts paused - findings are still evaluated", p.muted)
+    }
+    let snooze_secs = alerts_snoozed_seconds(s)
+    if snooze_secs > 0u64 {
+        return ("Alerts snoozed - ${snooze_remaining_label(snooze_secs)} remaining", p.warning)
+    }
+    if s.alert_engine.active.len() > 0u64 {
+        let first = s.alert_engine.active[0]
+        let first_title = first.title
+        let first_detail = first.detail
+        let color = severity_color(p, Option.Some(first.severity))
+        let active_count = s.alert_engine.active.len()
+        if active_count == 1u64 {
+            return ("${first_title}: ${first_detail}", color)
+        }
+        let extra = active_count - 1u64
+        return ("${first_title} (+${extra} more)", color)
+    }
+    ("No sustained alerts active", p.muted)
+}
+
+pub fn draw_mini_monitor(s: AppState, mut v: ui.View<Msg>, p: Palette) {
+    let root_st = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets.all(12.0) })
+    let brand_st = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_BOLD), color: .Some(p.accent) })
+    let stamp_st = v.style(ui.Style { bg: .Some(p.accent), radius: 0.0, pad: ui.Insets.xy(5.0, 1.0) })
+    let stamp_text_st = v.style(ui.Style { font: ui.Font.sized(8.5, ui.FACE_BOLD), color: .Some(p.bg) })
+    let hint_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(p.muted) })
+    let live_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(p.accent_bright) })
+    let interval_label = s.sample_interval.label()
+    let live_text = "live - ${interval_label}"
+
+    v.col("mini-root", ui.Box { style: root_st, w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        register_shortcuts(mut v, s)
+
+        // Header: brand, mini stamp, and the full-window button (a comfortable 30 pt target).
+        v.row("mini-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            droplet_logo(mut v, "logo", 18.0, p.accent)
+            v.text("brand", "BLOOD", brand_st)
+            v.col("stamp", ui.Box { style: stamp_st, w: .Hug, h: .Hug }) { mut v =>
+                v.text("t", "MINI", stamp_text_st)
+            }
+            v.space()
+            pill_button(mut v, "mini-expand", "Full view", false, .ToggleMiniMode, p)
+        }
+
+        // Status line: active alert, snooze countdown, paused, or all-clear.
+        let (status_text, status_color) = mini_alert_state(s, p)
+        let status_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(if s.snapshot is .None { p.muted } else { status_color }) })
+        let status_dot_st = v.style(ui.Style { bg: .Some(status_color), radius: 4.0 })
+        v.row("mini-status", ui.Box { w: .Fill, h: .Fixed(16.0), align: .Center, gap: 7.0 }) { mut v =>
+            v.rect("dot", ui.Box { style: status_dot_st, w: .Fixed(7.0), h: .Fixed(7.0) })
+            v.text("text", status_text, status_st)
+        }
+
+        match s.snapshot {
+            .Some(snap) => {
+                let cpu_text: str = match snap.cpu.usage_percent {
+                    .Some(value) => fmt_percent(value),
+                    .None => "N/A",
+                }
+                let cpu_detail: str = match snap.cpu.usage_percent {
+                    .Some(_) => "${s.cpu.physical_cores ?? 0u32}C / ${s.cpu.logical_processors}T",
+                    .None => "Unavailable",
+                }
+                let cpu_color = match snap.cpu.usage_percent {
+                    .Some(value) => metric_color(p, value),
+                    .None => p.muted,
+                }
+
+                let (mem_text, mem_detail, mem_color) = match snap.memory {
+                    .Some(memory) => {
+                        let total = fmt_gib(memory.total_bytes)
+                        (fmt_percent(memory.usage_percent), "${total} total", metric_color(p, memory.usage_percent))
+                    },
+                    .None => ("N/A", "Unavailable", p.muted),
+                }
+
+                let gpu_ix: u64 = 0u64
+                let best_vram: u64 = 0u64
+                for i in 0..snap.gpus.len() {
+                    if snap.gpus[i].dedicated_video_memory_bytes > best_vram {
+                        best_vram = snap.gpus[i].dedicated_video_memory_bytes
+                        gpu_ix = i
+                    }
+                }
+                let (gpu_text, gpu_detail, gpu_color) = if snap.gpus.len() > 0u64 {
+                    let gpu = snap.gpus[gpu_ix]
+                    let text: str = match gpu.utilization_percent {
+                        .Some(value) => fmt_percent(value),
+                        .None => "N/A",
+                    }
+                    let color = match gpu.utilization_percent {
+                        .Some(value) => metric_color(p, value),
+                        .None => p.muted,
+                    }
+                    (text, short_gpu_name(gpu.name), color)
+                } else {
+                    ("N/A", "No GPU detected", p.muted)
+                }
+
+                let (temp_text, temp_detail, temp_color) = match snap.cpu.temperature_c {
+                    .Some(temp) => {
+                        let number = fmt_one_decimal(temp)
+                        ("${number} C", "ACPI thermal zone", p.warning)
+                    },
+                    .None => ("N/A", "Unavailable", p.muted),
+                }
+
+                v.grid(
+                    "mini-tiles",
+                    ui.Box { w: .Fill, h: .Hug, gap: 8.0 },
+                    [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
+                ) { mut v =>
+                    mini_metric_tile(mut v, "mini-cpu", MiniTileSpec { label: "CPU", value: cpu_text, detail: cpu_detail, accent: cpu_color }, p)
+                    mini_metric_tile(mut v, "mini-mem", MiniTileSpec { label: "MEMORY", value: mem_text, detail: mem_detail, accent: mem_color }, p)
+                    mini_metric_tile(mut v, "mini-gpu", MiniTileSpec { label: "GPU", value: gpu_text, detail: gpu_detail, accent: gpu_color }, p)
+                    mini_metric_tile(mut v, "mini-temp", MiniTileSpec { label: "CPU TEMP", value: temp_text, detail: temp_detail, accent: temp_color }, p)
+                }
+
+                v.grid(
+                    "mini-charts",
+                    ui.Box { w: .Fill, h: .Hug, gap: 8.0 },
+                    [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }],
+                ) { mut v =>
+                    mini_chart_card(mut v, "mini-cpu-chart", "CPU USAGE - 60 SAMPLES", s.cpu_history, cpu_color, p)
+                    mini_chart_card(mut v, "mini-mem-chart", "MEMORY USAGE - 60 SAMPLES", s.memory_history, mem_color, p)
+                }
+            },
+            .None => {
+                v.col("mini-collecting", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.text("msg", "Collecting live system data...", hint_st)
+                }
+            },
+        }
+
+        v.space()
+
+        v.row("mini-foot", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+            v.text("hint", "Esc or Ctrl+M - full window", hint_st)
+            v.row("live", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                v.rect("dot", ui.Box { style: v.style(ui.Style { bg: .Some(p.accent), radius: 4.0 }), w: .Fixed(7.0), h: .Fixed(7.0) })
+                v.text("t", live_text, live_st)
+            }
+        }
+    }
+}
+

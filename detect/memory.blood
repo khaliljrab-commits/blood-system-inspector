@@ -1,0 +1,52 @@
+/// Windows physical memory detection.
+namespace inspector.detect
+
+@derive(Copy)
+pub struct MemoryInfo {
+    pub total_bytes: u64
+    pub available_bytes: u64
+    pub used_bytes: u64
+    pub usage_percent: f64
+}
+
+/// Pure calculation from Windows counters; keeps percentages finite and clamped.
+pub fn memory_from_components(total_bytes: u64, available_bytes: u64) -> MemoryInfo {
+    let available = if available_bytes > total_bytes {
+        total_bytes
+    } else {
+        available_bytes
+    }
+    let used = total_bytes - available
+    let percent = if total_bytes == 0u64 {
+        0.0
+    } else {
+        used.to_f64() / total_bytes.to_f64() * 100.0
+    }
+    MemoryInfo {
+        total_bytes,
+        available_bytes: available,
+        used_bytes: used,
+        usage_percent: percent,
+    }
+}
+
+/// Reads physical memory totals with `GlobalMemoryStatusEx`.
+/// Returns `None` if the Win32 call fails.
+pub fn memory_info() -> Option<MemoryInfo> needs { inspector.platform.WinSys } {
+    let status = inspector.platform.MemoryStatusEx {
+        length: inspector.platform.MEMORY_STATUS_EX_SIZE,
+        memory_load: 0u32,
+        total_phys: 0u64,
+        avail_phys: 0u64,
+        total_page_file: 0u64,
+        avail_page_file: 0u64,
+        total_virtual: 0u64,
+        avail_virtual: 0u64,
+        avail_extended_virtual: 0u64,
+    }
+    let ok = inspector.platform.WinSys.global_memory_status_ex(mut status)
+    if ok == 0 {
+        return Option.None
+    }
+    Option.Some(memory_from_components(status.total_phys, status.avail_phys))
+}

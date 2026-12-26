@@ -1,0 +1,339 @@
+/// Machine-readable JSON report export (schema blood-system-inspector/report/v1).
+namespace inspector.reports
+
+priv fn jstr(text: str) -> str {
+    let escaped = text
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    "\"${escaped}\""
+}
+
+priv fn jopt_str(value: Option<str>) -> str {
+    match value {
+        .Some(text) => jstr(text),
+        .None => "null",
+    }
+}
+
+priv fn jopt_num(value: Option<f64>) -> str {
+    match value {
+        .Some(v) => std.text.show(v),
+        .None => "null",
+    }
+}
+
+priv fn jopt_u64(value: Option<u64>) -> str {
+    match value {
+        .Some(v) => std.text.show(v),
+        .None => "null",
+    }
+}
+
+priv fn jopt_u8(value: Option<u8>) -> str {
+    match value {
+        .Some(v) => {
+            let text = std.text.show(v)
+            "${text}"
+        },
+        .None => "null",
+    }
+}
+
+priv fn jopt_u32(value: Option<u32>) -> str {
+    match value {
+        .Some(v) => std.text.show(v),
+        .None => "null",
+    }
+}
+
+priv fn jopt_i32(value: Option<i32>) -> str {
+    match value {
+        .Some(v) => std.text.show(v),
+        .None => "null",
+    }
+}
+
+priv fn jopt_bool(value: Option<bool>) -> str {
+    match value {
+        .Some(true) => "true",
+        .Some(false) => "false",
+        .None => "null",
+    }
+}
+
+pub fn render_json(
+    report: inspector.diagnostics.DiagnosticReport,
+    cpu: inspector.detect.CpuInfo,
+    machine: inspector.detect.MachineInfo,
+    snapshot: inspector.monitor.SystemSnapshot,
+) -> str {
+    let out = std.text.with_capacity(8192u64)
+    out.push("{\n  \"schema\": \"blood-system-inspector/report/v1\",\n  \"generated_at_unix\": ")
+    out.push(std.text.show(report.generated_at_unix))
+    out.push(",\n")
+
+    out.push("  \"cpu\": {\n    \"model\": ")
+    out.push(jopt_str(cpu.model))
+    out.push(",\n    \"architecture\": ")
+    out.push(jstr(cpu.architecture.label()))
+    out.push(",\n    \"logical_processors\": ")
+    out.push(std.text.show(cpu.logical_processors))
+    out.push(",\n    \"usage_percent\": ")
+    out.push(jopt_num(snapshot.cpu.usage_percent))
+    out.push(",\n    \"temperature_c\": ")
+    out.push(jopt_num(snapshot.cpu.temperature_c))
+    out.push(",\n    \"temperature_source\": \"acpi_thermal_zone\"\n  },\n")
+
+    out.push("  \"machine\": {\n    \"manufacturer\": ")
+    out.push(jopt_str(machine.manufacturer))
+    out.push(",\n    \"model\": ")
+    out.push(jopt_str(machine.model))
+    out.push(",\n    \"windows_product\": ")
+    out.push(jopt_str(machine.windows_product))
+    out.push(",\n    \"windows_version\": ")
+    out.push(jopt_str(machine.windows_version))
+    out.push(",\n    \"windows_build\": ")
+    out.push(jopt_str(machine.windows_build))
+    out.push(",\n    \"windows_ubr\": ")
+    out.push(jopt_u32(machine.windows_ubr))
+    out.push(",\n    \"bios_vendor\": ")
+    out.push(jopt_str(machine.bios_vendor))
+    out.push(",\n    \"bios_version\": ")
+    out.push(jopt_str(machine.bios_version))
+    out.push(",\n    \"bios_date\": ")
+    out.push(jopt_str(machine.bios_date))
+    out.push(",\n    \"board_vendor\": ")
+    out.push(jopt_str(machine.board_vendor))
+    out.push(",\n    \"board_product\": ")
+    out.push(jopt_str(machine.board_product))
+    out.push("\n  },\n")
+
+    out.push("  \"memory\": ")
+    match snapshot.memory {
+        .Some(memory) => {
+            out.push("{\n    \"total_bytes\": ")
+            out.push(std.text.show(memory.total_bytes))
+            out.push(",\n    \"used_bytes\": ")
+            out.push(std.text.show(memory.used_bytes))
+            out.push(",\n    \"available_bytes\": ")
+            out.push(std.text.show(memory.available_bytes))
+            out.push(",\n    \"usage_percent\": ")
+            out.push(std.text.show(memory.usage_percent))
+            out.push("\n  }")
+        },
+        .None => out.push("null"),
+    }
+    out.push(",\n")
+
+    out.push("  \"power\": ")
+    match snapshot.power {
+        .Some(power) => {
+            out.push("{\n    \"ac_online\": ")
+            out.push(jopt_bool(power.ac_online))
+            out.push(",\n    \"battery_present\": ")
+            out.push(if power.battery_present { "true" } else { "false" })
+            out.push(",\n    \"battery_percent\": ")
+            out.push(jopt_u32(match power.battery_percent {
+                .Some(value) => Option.Some(value.to_u32()),
+                .None => Option.None,
+            }))
+            out.push(",\n    \"charging\": ")
+            out.push(jopt_bool(power.charging))
+            out.push(",\n    \"battery_time_seconds\": ")
+            out.push(jopt_u64(power.battery_time_seconds))
+            out.push(",\n    \"design_capacity_mwh\": ")
+            out.push(jopt_u64(power.design_capacity_mwh))
+            out.push(",\n    \"full_charge_capacity_mwh\": ")
+            out.push(jopt_u64(power.full_charge_capacity_mwh))
+            out.push(",\n    \"current_capacity_mwh\": ")
+            out.push(jopt_u64(power.current_capacity_mwh))
+            out.push(",\n    \"health_percent\": ")
+            out.push(jopt_num(power.health_percent))
+            out.push(",\n    \"cycle_count\": ")
+            out.push(jopt_u32(power.cycle_count))
+            out.push(",\n    \"rate_mw\": ")
+            out.push(jopt_i32(power.rate_mw))
+            out.push(",\n    \"voltage_mv\": ")
+            out.push(jopt_u32(power.voltage_mv))
+            out.push("\n  }")
+        },
+        .None => out.push("null"),
+    }
+    out.push(",\n")
+
+    out.push("  \"gpus\": [")
+    if snapshot.gpus.len() > 0u64 {
+        out.push("\n")
+        for i in 0..snapshot.gpus.len() {
+            let gpu = snapshot.gpus[i]
+            out.push("    { \"name\": ")
+            out.push(jstr(gpu.name))
+            out.push(", \"vendor\": ")
+            out.push(jstr(gpu.vendor.label()))
+            out.push(", \"vendor_id\": ")
+            out.push(std.text.show(gpu.vendor_id))
+            out.push(", \"device_id\": ")
+            out.push(std.text.show(gpu.device_id))
+            out.push(", \"dedicated_video_memory_bytes\": ")
+            out.push(std.text.show(gpu.dedicated_video_memory_bytes))
+            out.push(", \"shared_system_memory_bytes\": ")
+            out.push(std.text.show(gpu.shared_system_memory_bytes))
+            out.push(", \"driver_version\": ")
+            out.push(jopt_str(gpu.driver_version))
+            out.push(", \"driver_date\": ")
+            out.push(jopt_str(gpu.driver_date))
+            out.push(", \"utilization_percent\": ")
+            out.push(jopt_num(gpu.utilization_percent))
+            out.push(", \"memory_used_bytes\": ")
+            out.push(jopt_u64(gpu.memory_used_bytes))
+            out.push(", \"available_memory_bytes\": ")
+            out.push(jopt_u64(gpu.available_memory_bytes))
+            out.push(", \"temperature_c\": ")
+            out.push(jopt_num(gpu.temperature_c))
+            out.push(", \"fan_percent\": ")
+            out.push(jopt_u32(gpu.fan_percent))
+            out.push(" }")
+            if i + 1u64 < snapshot.gpus.len() {
+                out.push(",")
+            }
+            out.push("\n")
+        }
+        out.push("  ")
+    }
+    out.push("],\n")
+
+    out.push("  \"drives\": [")
+    if snapshot.drives.len() > 0u64 {
+        out.push("\n")
+        for i in 0..snapshot.drives.len() {
+            let drive = snapshot.drives[i]
+            out.push("    { \"root\": ")
+            out.push(jstr(drive.root))
+            out.push(", \"label\": ")
+            out.push(jopt_str(drive.label))
+            out.push(", \"filesystem\": ")
+            out.push(jopt_str(drive.filesystem))
+            out.push(", \"kind\": ")
+            out.push(jstr(drive.kind.label()))
+            out.push(", \"total_bytes\": ")
+            out.push(jopt_u64(drive.total_bytes))
+            out.push(", \"used_bytes\": ")
+            out.push(jopt_u64(drive.used_bytes))
+            out.push(", \"available_bytes\": ")
+            out.push(jopt_u64(drive.available_bytes))
+            out.push(", \"usage_percent\": ")
+            out.push(jopt_num(drive.usage_percent))
+            out.push(", \"space_status\": ")
+            out.push(jstr(drive.space_status.label()))
+            out.push(", \"physical_model\": ")
+            out.push(jopt_str(drive.physical_model))
+            out.push(", \"bus_type\": ")
+            out.push(jstr(drive.bus_type.label()))
+            out.push(", \"read_bytes_per_sec\": ")
+            out.push(jopt_num(drive.read_bytes_per_sec))
+            out.push(", \"write_bytes_per_sec\": ")
+            out.push(jopt_num(drive.write_bytes_per_sec))
+            out.push(", \"health\": ")
+            match drive.health {
+                .Some(health) => {
+                    out.push("{ \"status\": ")
+                    out.push(jstr(health.status.label()))
+                    out.push(", \"source\": ")
+                    out.push(jstr(health.source.label()))
+                    out.push(", \"temperature_c\": ")
+                    out.push(jopt_num(health.temperature_c))
+                    out.push(", \"wear_percent\": ")
+                    out.push(jopt_u8(health.wear_percent))
+                    out.push(", \"available_spare_percent\": ")
+                    out.push(jopt_u8(health.available_spare_percent))
+                    out.push(", \"power_on_hours\": ")
+                    out.push(jopt_u64(health.power_on_hours))
+                    out.push(", \"media_errors\": ")
+                    out.push(jopt_u64(health.media_errors))
+                    out.push(" }")
+                },
+                .None => out.push("null"),
+            }
+            out.push(" }")
+            if i + 1u64 < snapshot.drives.len() {
+                out.push(",")
+            }
+            out.push("\n")
+        }
+        out.push("  ")
+    }
+    out.push("],\n")
+
+    out.push("  \"network\": [")
+    if snapshot.network.len() > 0u64 {
+        out.push("\n")
+        for i in 0..snapshot.network.len() {
+            let adapter = snapshot.network[i]
+            out.push("    { \"name\": ")
+            out.push(jstr(adapter.name))
+            out.push(", \"kind\": ")
+            out.push(jstr(adapter.kind.label()))
+            out.push(", \"is_up\": ")
+            out.push(if adapter.is_up { "true" } else { "false" })
+            out.push(", \"ipv4\": ")
+            out.push(jopt_str(adapter.ipv4))
+            out.push(", \"mac\": ")
+            out.push(jopt_str(adapter.mac))
+            out.push(", \"link_speed_bps\": ")
+            out.push(std.text.show(adapter.link_speed_bps))
+            out.push(", \"receive_bytes\": ")
+            out.push(std.text.show(adapter.receive_bytes))
+            out.push(", \"transmit_bytes\": ")
+            out.push(std.text.show(adapter.transmit_bytes))
+            out.push(", \"download_bps\": ")
+            out.push(jopt_num(adapter.download_bps))
+            out.push(", \"upload_bps\": ")
+            out.push(jopt_num(adapter.upload_bps))
+            out.push(" }")
+            if i + 1u64 < snapshot.network.len() {
+                out.push(",")
+            }
+            out.push("\n")
+        }
+        out.push("  ")
+    }
+    out.push("],\n")
+
+    out.push("  \"diagnostics\": {\n    \"overall_severity\": ")
+    match report.highest_severity() {
+        .Some(severity) => out.push(jstr(severity.label())),
+        .None => out.push("null"),
+    }
+    out.push(",\n    \"findings\": [")
+    if report.findings.len() > 0u64 {
+        out.push("\n")
+        for i in 0..report.findings.len() {
+            let finding = report.findings[i]
+            out.push("      { \"category\": ")
+            out.push(jstr(finding.category.label()))
+            out.push(", \"severity\": ")
+            out.push(jstr(finding.severity.label()))
+            out.push(", \"title\": ")
+            out.push(jstr(finding.title))
+            out.push(", \"explanation\": ")
+            out.push(jstr(finding.explanation))
+            out.push(", \"recommendation\": ")
+            out.push(jstr(finding.recommendation))
+            out.push(", \"process_name\": ")
+            out.push(jopt_str(finding.process_name))
+            out.push(" }")
+            if i + 1u64 < report.findings.len() {
+                out.push(",")
+            }
+            out.push("\n")
+        }
+        out.push("    ")
+    }
+    out.push("]\n  }\n}\n")
+    out
+}
+
+

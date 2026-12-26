@@ -1,0 +1,122 @@
+/// Windows power and battery detection.
+namespace inspector.detect
+
+pub struct PowerInfo {
+    pub ac_online: Option<bool>
+    pub battery_present: bool
+    pub battery_percent: Option<u8>
+    pub charging: Option<bool>
+    pub battery_time_seconds: Option<u64>
+    pub design_capacity_mwh: Option<u64>
+    pub full_charge_capacity_mwh: Option<u64>
+    pub current_capacity_mwh: Option<u64>
+    pub health_percent: Option<f64>
+    pub cycle_count: Option<u32>
+    pub voltage_mv: Option<u32>
+    pub rate_mw: Option<i32>
+}
+
+pub fn battery_health_percent(design_mwh: u64, full_charge_mwh: u64) -> Option<f64> {
+    if design_mwh == 0u64 || full_charge_mwh == 0u64 {
+        return Option.None
+    }
+    Option.Some(full_charge_mwh.to_f64() / design_mwh.to_f64() * 100.0)
+}
+
+/// Reads AC/battery state. Returns `None` only when both system power status and battery IOCTLs are unavailable.
+pub fn power_info() -> Option<PowerInfo> needs { inspector.platform.PowerNative } {
+    let ok = inspector.platform.PowerNative.refresh()
+    if ok == 0i32 {
+        return Option.None
+    }
+    let ac_raw = inspector.platform.PowerNative.ac_status()
+    let ac_online: Option<bool> = if ac_raw == 0i32 {
+        Option.Some(false)
+    } else if ac_raw == 1i32 {
+        Option.Some(true)
+    } else {
+        Option.None
+    }
+    let battery_present = inspector.platform.PowerNative.has_battery() != 0i32
+    let pct_raw = inspector.platform.PowerNative.battery_percent()
+    let battery_percent: Option<u8> = if pct_raw >= 0i32 && pct_raw <= 100i32 {
+        Option.Some(pct_raw.to_u8())
+    } else {
+        Option.None
+    }
+    let flag = inspector.platform.PowerNative.battery_flag()
+    let charging: Option<bool> = if flag == 255i32 || flag == 128i32 || !battery_present {
+        Option.None
+    } else if (flag & 8i32) != 0i32 {
+        Option.Some(true)
+    } else {
+        Option.Some(false)
+    }
+    let seconds_raw = inspector.platform.PowerNative.battery_seconds()
+    let time_seconds: Option<u64> = if seconds_raw >= 0i32 {
+        Option.Some(seconds_raw.to_u64())
+    } else {
+        Option.None
+    }
+
+    let has_info = inspector.platform.PowerNative.battery_has_info() != 0i32
+    let design_mwh: Option<u64> = if has_info {
+        let value = inspector.platform.PowerNative.battery_design_mwh()
+        if value > 0u32 { Option.Some(value.to_u64()) } else { Option.None }
+    } else {
+        Option.None
+    }
+    let full_mwh: Option<u64> = if has_info {
+        let value = inspector.platform.PowerNative.battery_full_mwh()
+        if value > 0u32 { Option.Some(value.to_u64()) } else { Option.None }
+    } else {
+        Option.None
+    }
+    let cycle_count: Option<u32> = if has_info {
+        Option.Some(inspector.platform.PowerNative.battery_cycle_count())
+    } else {
+        Option.None
+    }
+    let health_percent: Option<f64> = match design_mwh {
+        .Some(design) => match full_mwh {
+            .Some(full) => battery_health_percent(design, full),
+            .None => Option.None,
+        },
+        .None => Option.None,
+    }
+
+    let has_status = inspector.platform.PowerNative.battery_has_status() != 0i32
+    let current_mwh: Option<u64> = if has_status {
+        let value = inspector.platform.PowerNative.battery_current_mwh()
+        if value > 0u32 { Option.Some(value.to_u64()) } else { Option.None }
+    } else {
+        Option.None
+    }
+    let voltage_mv: Option<u32> = if has_status {
+        let value = inspector.platform.PowerNative.battery_voltage_mv()
+        if value > 0u32 { Option.Some(value) } else { Option.None }
+    } else {
+        Option.None
+    }
+    let rate_mw: Option<i32> = if has_status {
+        Option.Some(inspector.platform.PowerNative.battery_rate_mw())
+    } else {
+        Option.None
+    }
+
+    Option.Some(PowerInfo {
+        ac_online,
+        battery_present,
+        battery_percent,
+        charging,
+        battery_time_seconds: time_seconds,
+        design_capacity_mwh: design_mwh,
+        full_charge_capacity_mwh: full_mwh,
+        current_capacity_mwh: current_mwh,
+        health_percent,
+        cycle_count,
+        voltage_mv,
+        rate_mw,
+    })
+}
+

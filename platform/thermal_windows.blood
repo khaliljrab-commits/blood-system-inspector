@@ -1,0 +1,7 @@
+/// FFI surface for the minimal ACPI thermal-zone shim (`native/thermal_win.c`).
+namespace inspector.platform
+
+/// Reads the Windows ACPI thermal-zone temperature through PDH (best effort).
+pub shareable extern service ThermalNative {
+    fn read(mut out_celsius: f64) -> i32 = "inspector_thermal_read";
+}

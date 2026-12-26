@@ -1,0 +1,172 @@
+namespace inspector.detect
+
+test "process cpu percent calculation" {
+    match process_cpu_percent(0u64, 10000000u64, 1.0, 1u32) {
+        .Some(value) => assert value == 100.0,
+        .None => assert false,
+    }
+    match process_cpu_percent(0u64, 2500000u64, 1.0, 4u32) {
+        .Some(value) => {
+            let delta = value - 6.25
+            assert delta > -0.001 && delta < 0.001
+        },
+        .None => assert false,
+    }
+    assert process_cpu_percent(0u64, 100u64, 0.0, 4u32).is_none()
+    assert process_cpu_percent(100u64, 50u64, 1.0, 4u32).is_none()
+    assert process_cpu_percent(0u64, 100u64, 1.0, 0u32).is_none()
+    match process_cpu_percent(0u64, 2000000000u64, 1.0, 1u32) {
+        .Some(value) => assert value == 100.0,
+        .None => assert false,
+    }
+}
+
+priv fn sample_process(pid: u32, move name: str, move path: Option<str>) -> ProcessInfo {
+    ProcessInfo {
+        pid,
+        parent_pid: 0u32,
+        thread_count: 1u32,
+        name,
+        path,
+        working_set_bytes: Option.Some(1024u64),
+        private_bytes: Option.Some(512u64),
+        memory_percent: Option.Some(1.0),
+        cpu_time_ticks: Option.Some(0u64),
+        cpu_percent: Option.Some(0.0),
+    }
+}
+
+test "process search matches name and path case-insensitively" {
+    let list = Vec.with_capacity<ProcessInfo>(3u64)
+    list.push(sample_process(10u32, "chrome.exe", Option.Some("C:\\Program Files\\Chrome\\chrome.exe")))
+    list.push(sample_process(20u32, "notepad.exe", Option.Some("C:\\Windows\\notepad.exe")))
+    list.push(sample_process(30u32, "explorer.exe", Option.Some("C:\\Windows\\explorer.exe")))
+    assert search_processes(list, "CHROME").len() == 1u64
+    assert search_processes(list, "windows").len() == 2u64
+    assert search_processes(list, "note").len() == 1u64
+    assert search_processes(list, "   ").len() == 3u64
+    assert search_processes(list, "missing").len() == 0u64
+}
+
+test "process sorting by cpu and memory" {
+    let list = Vec.with_capacity<ProcessInfo>(3u64)
+    let a = sample_process(10u32, "a.exe", Option.None)
+    a.cpu_percent = Option.Some(5.0)
+    a.memory_percent = Option.Some(20.0)
+    let b = sample_process(20u32, "b.exe", Option.None)
+    b.cpu_percent = Option.Some(25.0)
+    b.memory_percent = Option.Some(10.0)
+    let c = sample_process(30u32, "c.exe", Option.None)
+    c.cpu_percent = Option.None
+    c.memory_percent = Option.None
+    list.push(a)
+    list.push(b)
+    list.push(c)
+    sort_processes_by_cpu(mut list)
+    assert list[0].pid == 20u32
+    assert list[1].pid == 10u32
+    assert list[2].pid == 30u32
+    sort_processes_by_memory(mut list)
+    assert list[0].pid == 10u32
+    assert list[1].pid == 20u32
+    assert list[2].pid == 30u32
+}
+
+test "termination guards" {
+    assert check_termination(100u32, 50u32, true) == .Allowed
+    assert check_termination(100u32, 50u32, false) == .ConfirmationRequired
+    assert check_termination(4u32, 50u32, true) == .ProtectedProcess
+    assert check_termination(0u32, 50u32, true) == .ProtectedProcess
+    assert check_termination(50u32, 50u32, true) == .CurrentProcess
+}
+
+test "real process snapshot and safe refusal paths" {
+    provide { inspector.platform.ProcessNative } {
+        let current = inspector.platform.ProcessNative.current_pid()
+        match snapshot_processes(0u64) {
+            .Some(list) => {
+                assert list.len() > 0u64
+                let found_self = false
+                let found_times = false
+                for process in list {
+                    if process.pid == current {
+                        found_self = true
+                    }
+                    if process.cpu_time_ticks is .Some(_ticks) {
+                        found_times = true
+                    }
+                }
+                assert found_self
+                assert found_times
+            },
+            .None => assert false,
+        }
+        assert terminate_process(4u32, true) == .RefusedProtected
+        assert terminate_process(1234u32, false) == .RefusedConfirmation
+    }
+}
+
+
+priv fn tree_process(pid: u32, parent: u32, move name: str) -> ProcessInfo {
+    ProcessInfo {
+        pid,
+        parent_pid: parent,
+        thread_count: 2u32,
+        name,
+        path: Option.None,
+        working_set_bytes: Option.Some(100u64),
+        private_bytes: Option.Some(50u64),
+        memory_percent: Option.Some(0.5),
+        cpu_time_ticks: Option.Some(0u64),
+        cpu_percent: Option.Some(1.0),
+    }
+}
+
+test "process tree layout orders children after parents and handles orphans and cycles" {
+    let list = Vec.with_capacity<ProcessInfo>(5u64)
+    list.push(tree_process(20u32, 10u32, "child.exe"))
+    list.push(tree_process(10u32, 0u32, "root.exe"))
+    list.push(tree_process(40u32, 999u32, "orphan.exe"))
+    list.push(tree_process(30u32, 10u32, "child2.exe"))
+    list.push(tree_process(50u32, 50u32, "self.exe"))
+    let (order, depths) = process_tree_layout(list)
+    assert order.len() == 5u64
+    assert depths.len() == 5u64
+    // roots in input order: index 1 (pid 10), index 2 (pid 40), index 4 (pid 50)
+    // children of index 1 in input order: index 0 (pid 20), index 3 (pid 30)
+    assert list[order[0]].pid == 10u32
+    assert depths[0] == 0u32
+    assert list[order[1]].pid == 20u32
+    assert depths[1] == 1u32
+    assert list[order[2]].pid == 30u32
+    assert depths[2] == 1u32
+    assert list[order[3]].pid == 40u32
+    assert depths[3] == 0u32
+    assert list[order[4]].pid == 50u32
+    assert depths[4] == 0u32
+
+    let cycle = Vec.with_capacity<ProcessInfo>(2u64)
+    cycle.push(tree_process(60u32, 70u32, "a.exe"))
+    cycle.push(tree_process(70u32, 60u32, "b.exe"))
+    let (cycle_order, cycle_depths) = process_tree_layout(cycle)
+    assert cycle_order.len() == 2u64
+    assert cycle_depths[0] == 0u32
+    assert cycle_depths[1] == 0u32
+
+    match find_process(list, 20u32) {
+        .Some(found) => {
+            assert found.name == "child.exe"
+            assert found.parent_pid == 10u32
+        },
+        .None => assert false,
+    }
+    assert find_process(list, 999u32).is_none()
+}
+
+test "protected process name list matching is exact and case-insensitive" {
+    assert process_name_in_list("explorer.exe", "EXPLORER.EXE, System")
+    assert process_name_in_list("explorer.exe", "  explorer.exe  ")
+    assert !process_name_in_list("explorer", "explorer.exe")
+    assert !process_name_in_list("explorer.exe", "notepad.exe, ")
+    assert !process_name_in_list("anything.exe", "")
+}

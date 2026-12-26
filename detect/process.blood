@@ -1,0 +1,410 @@
+/// Process detection: enumeration, memory/CPU measurement helpers, sorting/search, guarded termination.
+namespace inspector.detect
+
+pub struct ProcessInfo {
+    pub pid: u32
+    pub parent_pid: u32
+    pub thread_count: u32
+    pub name: str
+    pub path: Option<str>
+    pub working_set_bytes: Option<u64>
+    pub private_bytes: Option<u64>
+    pub memory_percent: Option<f64>
+    pub cpu_time_ticks: Option<u64>
+    pub cpu_percent: Option<f64>
+}
+
+priv fn decode_process_text(buf: [u8], n: i32) -> Option<str> {
+    if n <= 0i32 {
+        return Option.None
+    }
+    let len = n.to_u64()
+    if len > 1024u64 {
+        return Option.None
+    }
+    let parsed: Option<str> = try {
+        Option.Some(std.text.from_utf8_slice(buf[0..len])?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+    match parsed {
+        .Some(text) => {
+            let trimmed = text.trim()
+            if trimmed.is_empty() {
+                Option.None
+            } else {
+                Option.Some(trimmed)
+            }
+        },
+        .None => Option.None,
+    }
+}
+
+/// Captures a process snapshot. `total_ram_bytes` is used only for memory percent;
+/// pass 0 to leave `memory_percent` unavailable.
+pub fn snapshot_processes(total_ram_bytes: u64) -> Option<Vec<ProcessInfo>> needs { inspector.platform.ProcessNative } {
+    let count = inspector.platform.ProcessNative.refresh()
+    if count < 0i32 {
+        return Option.None
+    }
+    let list = Vec.with_capacity<ProcessInfo>(count.to_u64())
+    for i in 0i32..count {
+        let name_buf: [u8; 512] = [0u8; 512]
+        let name_len = inspector.platform.ProcessNative.name(i, name_buf, 512u32)
+        let name = match decode_process_text(name_buf, name_len) {
+            .Some(text) => text,
+            .None => "Unavailable",
+        }
+        let path_buf: [u8; 1024] = [0u8; 1024]
+        let path_len = inspector.platform.ProcessNative.path(i, path_buf, 1024u32)
+        let path = decode_process_text(path_buf, path_len)
+
+        let working_set: u64 = 0u64
+        let private_bytes: u64 = 0u64
+        let has_memory = inspector.platform.ProcessNative.memory(i, mut working_set, mut private_bytes) != 0i32
+        let working_set_opt: Option<u64> = if has_memory { Option.Some(working_set) } else { Option.None }
+        let private_opt: Option<u64> = if has_memory { Option.Some(private_bytes) } else { Option.None }
+        let memory_percent: Option<f64> = if has_memory && total_ram_bytes > 0u64 {
+            Option.Some(working_set.to_f64() / total_ram_bytes.to_f64() * 100.0)
+        } else {
+            Option.None
+        }
+
+        let cpu_ticks: u64 = 0u64
+        let has_times = inspector.platform.ProcessNative.cpu_time(i, mut cpu_ticks) != 0i32
+        list.push(ProcessInfo {
+            pid: inspector.platform.ProcessNative.pid(i),
+            parent_pid: inspector.platform.ProcessNative.parent_pid(i),
+            thread_count: inspector.platform.ProcessNative.thread_count(i),
+            name,
+            path,
+            working_set_bytes: working_set_opt,
+            private_bytes: private_opt,
+            memory_percent,
+            cpu_time_ticks: if has_times { Option.Some(cpu_ticks) } else { Option.None },
+            cpu_percent: Option.None,
+        })
+    }
+    Option.Some(list)
+}
+
+/// CPU percent as a share of total system capacity (all logical processors).
+pub fn process_cpu_percent(previous_ticks: u64, current_ticks: u64, elapsed_seconds: f64, logical_processors: u32) -> Option<f64> {
+    if elapsed_seconds <= 0.0 || logical_processors == 0u32 || current_ticks < previous_ticks {
+        return Option.None
+    }
+    let capacity_ticks = elapsed_seconds * 10000000.0 * logical_processors.to_f64()
+    if capacity_ticks <= 0.0 {
+        return Option.None
+    }
+    let percent = (current_ticks - previous_ticks).to_f64() / capacity_ticks * 100.0
+    let clamped = if percent < 0.0 {
+        0.0
+    } else if percent > 100.0 {
+        100.0
+    } else {
+        percent
+    }
+    Option.Some(clamped)
+}
+
+/// Fills `cpu_percent` on `current` by matching PIDs against a previous snapshot.
+pub fn attach_cpu_percent(
+    mut current: Vec<ProcessInfo>,
+    previous: [ProcessInfo],
+    elapsed_seconds: f64,
+    logical_processors: u32,
+) {
+    for i in 0..current.len() {
+        let pid = current[i].pid
+        let current_ticks = current[i].cpu_time_ticks
+        let previous_ticks: Option<u64> = Option.None
+        for j in 0..previous.len() {
+            if previous[j].pid == pid {
+                if previous[j].cpu_time_ticks is .Some(ticks) {
+                    previous_ticks = Option.Some(ticks)
+                }
+                break
+            }
+        }
+        match previous_ticks {
+            .Some(prev) => match current_ticks {
+                .Some(curr) => {
+                    current[i].cpu_percent = process_cpu_percent(prev, curr, elapsed_seconds, logical_processors)
+                },
+                .None => {},
+            },
+            .None => {},
+        }
+    }
+}
+
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn contains_ascii_ci(haystack: str, needle: str) -> bool {
+    if needle.len == 0u64 {
+        return true
+    }
+    if needle.len > haystack.len {
+        return false
+    }
+    let limit = haystack.len - needle.len
+    for start in 0u64..(limit + 1u64) {
+        let matched = for k in 0u64..needle.len {
+            if ascii_lower(haystack.byte(start + k)) != ascii_lower(needle.byte(k)) {
+                break false
+            }
+        } else { true }
+        if matched {
+            return true
+        }
+    }
+    false
+}
+
+/// Case-insensitive name/path match; an empty query matches every process.
+pub fn process_matches(entry: ProcessInfo, query: str) -> bool {
+    let needle = query.trim()
+    if needle.len == 0u64 {
+        return true
+    }
+    if contains_ascii_ci(entry.name, needle) {
+        return true
+    }
+    match entry.path {
+        .Some(path) => contains_ascii_ci(path, needle),
+        .None => false,
+    }
+}
+
+pub fn clone_process_info(entry: ProcessInfo) -> ProcessInfo {
+    ProcessInfo {
+        pid: entry.pid,
+        parent_pid: entry.parent_pid,
+        thread_count: entry.thread_count,
+        name: entry.name.clone(),
+        path: match entry.path {
+            .Some(path) => Option.Some(path.clone()),
+            .None => Option.None,
+        },
+        working_set_bytes: entry.working_set_bytes,
+        private_bytes: entry.private_bytes,
+        memory_percent: entry.memory_percent,
+        cpu_time_ticks: entry.cpu_time_ticks,
+        cpu_percent: entry.cpu_percent,
+    }
+}
+
+pub fn search_processes(entries: [ProcessInfo], query: str) -> Vec<ProcessInfo> {
+    let out = Vec.with_capacity<ProcessInfo>(entries.len())
+    for entry in entries {
+        if process_matches(entry, query) {
+            out.push(clone_process_info(entry))
+        }
+    }
+    out
+}
+
+priv fn cmp_opt_f64_desc(a: Option<f64>, b: Option<f64>) -> std.Ordering {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => if x > y { std.Ordering.Less } else if x < y { std.Ordering.Greater } else { std.Ordering.Equal },
+            .None => std.Ordering.Less,
+        },
+        .None => match b {
+            .Some(_) => std.Ordering.Greater,
+            .None => std.Ordering.Equal,
+        },
+    }
+}
+
+/// Sorts in place by CPU percent descending, then PID ascending.
+pub fn sort_processes_by_cpu(mut entries: Vec<ProcessInfo>) {
+    entries.sort_by(|a: ProcessInfo, b: ProcessInfo| -> std.Ordering {
+        cmp_opt_f64_desc(a.cpu_percent, b.cpu_percent).then(a.pid.cmp(b.pid))
+    })
+}
+
+/// Sorts in place by memory percent descending, then PID ascending.
+pub fn sort_processes_by_memory(mut entries: Vec<ProcessInfo>) {
+    entries.sort_by(|a: ProcessInfo, b: ProcessInfo| -> std.Ordering {
+        cmp_opt_f64_desc(a.memory_percent, b.memory_percent).then(a.pid.cmp(b.pid))
+    })
+}
+
+@derive(Copy, Eq)
+pub enum TerminationCheck {
+    Allowed,
+    ConfirmationRequired,
+    ProtectedProcess,
+    CurrentProcess,
+}
+
+pub fn check_termination(pid: u32, current_pid: u32, confirmed: bool) -> TerminationCheck {
+    if !confirmed {
+        .ConfirmationRequired
+    } else if pid <= 4u32 {
+        .ProtectedProcess
+    } else if pid == current_pid {
+        .CurrentProcess
+    } else {
+        .Allowed
+    }
+}
+
+@derive(Copy, Eq)
+pub enum TerminationResult {
+    Terminated,
+    RefusedConfirmation,
+    RefusedProtected,
+    RefusedSelf,
+    AccessDenied,
+    NotFound,
+    Failed { code: u32 },
+}
+
+pub fn TerminationResult.label(result: TerminationResult) -> str {
+    match result {
+        .Terminated => "Terminated",
+        .RefusedConfirmation => "Refused: confirmation required",
+        .RefusedProtected => "Refused: protected system process",
+        .RefusedSelf => "Refused: current application",
+        .AccessDenied => "Access denied",
+        .NotFound => "Process not found",
+        .Failed { code } => "Failed",
+    }
+}
+
+/// Terminates `pid` only when the caller explicitly passes `confirmed = true`.
+/// Refuses PID 0..4, the current process, and unconfirmed requests without calling Win32.
+pub fn terminate_process(pid: u32, confirmed: bool) -> TerminationResult needs { inspector.platform.ProcessNative } {
+    let current = inspector.platform.ProcessNative.current_pid()
+    match check_termination(pid, current, confirmed) {
+        .ConfirmationRequired => .RefusedConfirmation,
+        .ProtectedProcess => .RefusedProtected,
+        .CurrentProcess => .RefusedSelf,
+        .Allowed => {
+            let code = inspector.platform.ProcessNative.terminate(pid)
+            if code == 0u32 {
+                .Terminated
+            } else if code == 5u32 {
+                .AccessDenied
+            } else if code == 87u32 {
+                .NotFound
+            } else {
+                .Failed { code }
+            }
+        },
+    }
+}
+
+
+
+
+/// Finds a process by PID and returns an owned copy for details/inspection.
+pub fn find_process(entries: [ProcessInfo], pid: u32) -> Option<ProcessInfo> {
+    for entry in entries {
+        if entry.pid == pid {
+            return Option.Some(clone_process_info(entry))
+        }
+    }
+    Option.None
+}
+
+priv fn list_ascii_lower(byte: u8) -> u8 {
+    if byte >= 65u8 && byte <= 90u8 {
+        byte + 32u8
+    } else {
+        byte
+    }
+}
+
+/// True when `name` exactly matches an entry in a comma-separated list (ASCII case-insensitive).
+pub fn process_name_in_list(name: str, list: str) -> bool {
+    for part in list.split(",") {
+        let candidate = part.trim()
+        if !candidate.is_empty() && candidate.len() == name.len() {
+            let same = for i in 0..name.len() {
+                if list_ascii_lower(name.byte(i)) != list_ascii_lower(candidate.byte(i)) {
+                    break false
+                }
+            } else {
+                true
+            }
+            if same {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Computes a pre-order tree layout (order indices + depths) from a flat list.
+/// The input order is preserved among siblings; orphans, self-parented, and cyclic
+/// entries become roots so every input index appears exactly once in the result.
+pub fn process_tree_layout(entries: [ProcessInfo]) -> (Vec<u64>, Vec<u32>) {
+    let count = entries.len()
+    let children = Vec.with_capacity<Vec<u64>>(count)
+    for _ in 0..count {
+        children.push(Vec.with_capacity<u64>(0u64))
+    }
+    let roots = Vec.with_capacity<u64>(count)
+    for i in 0..count {
+        let pid = entries[i].pid
+        let parent_pid = entries[i].parent_pid
+        let parent_ix: Option<u64> = if parent_pid != 0u32 && parent_pid != pid {
+            let found = Option.None
+            for j in 0..count {
+                if entries[j].pid == parent_pid {
+                    found = Option.Some(j)
+                }
+            }
+            found
+        } else {
+            Option.None
+        }
+        match parent_ix {
+            .Some(parent_index) => children[parent_index].push(i),
+            .None => roots.push(i),
+        }
+    }
+
+    let order = Vec.with_capacity<u64>(count)
+    let depths = Vec.with_capacity<u32>(count)
+    let visited = Vec.with_capacity<bool>(count)
+    for _ in 0..count {
+        visited.push(false)
+    }
+    let stack = Vec.with_capacity<(u64, u32)>(count)
+    for r in 0..roots.len() {
+        let root = roots[roots.len() - 1u64 - r]
+        stack.push((root, 0u32))
+    }
+    while stack.len() > 0u64 {
+        let item = stack.pop() ?? (0u64, 0u32)
+        let node = item.0
+        let depth = item.1
+        if !visited[node] {
+            visited[node] = true
+            order.push(node)
+            depths.push(depth)
+            let next_depth: u32 = if depth >= 10u32 { 10u32 } else { depth + 1u32 }
+            let kids = children[node]
+            for k in 0..kids.len() {
+                let child = kids[kids.len() - 1u64 - k]
+                stack.push((child, next_depth))
+            }
+        }
+    }
+    for i in 0..count {
+        if !visited[i] {
+            visited[i] = true
+            order.push(i)
+            depths.push(0u32)
+        }
+    }
+    (order, depths)
+}
+

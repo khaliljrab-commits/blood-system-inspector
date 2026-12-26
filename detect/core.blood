@@ -1,0 +1,38 @@
+/// Per-logical-processor CPU utilization (best effort, Windows native).
+namespace inspector.detect
+
+/// Number of logical processors reported by Windows.
+pub fn cpu_core_count() -> u64 needs { inspector.platform.CpuCoreNative } {
+    let count = inspector.platform.CpuCoreNative.count()
+    if count > 0i32 {
+        count.to_u64()
+    } else {
+        0u64
+    }
+}
+
+/// Refreshes per-core deltas and returns one usage percentage per logical core.
+/// The first call after launch reads the baseline and reports zeros.
+pub fn per_core_usage() -> Option<Vec<f32>> needs { inspector.platform.CpuCoreNative } {
+    if inspector.platform.CpuCoreNative.refresh() == 0i32 {
+        return Option.None
+    }
+    let count = cpu_core_count()
+    if count == 0u64 {
+        return Option.None
+    }
+    let out = Vec.with_capacity<f32>(count)
+    for i in 0..count {
+        let raw = inspector.platform.CpuCoreNative.usage(i.to_i32())
+        let clamped: f64 = if raw < 0.0 {
+            0.0
+        } else if raw > 100.0 {
+            100.0
+        } else {
+            raw
+        }
+        out.push(clamped.to_f32())
+    }
+    Option.Some(out)
+}
+

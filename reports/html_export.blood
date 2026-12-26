@@ -1,0 +1,467 @@
+/// Self-contained dark Blood-themed HTML report generator.
+namespace inspector.reports
+
+priv fn escape_html(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+priv fn opt_text(value: Option<str>) -> str {
+    match value {
+        .Some(text) => text.clone(),
+        .None => "Unavailable",
+    }
+}
+
+priv fn dec(value: f64) -> str {
+    if value < 0.0 {
+        let magnitude = dec(0.0 - value)
+        "-${magnitude}"
+    } else {
+        let tenths = ((value * 10.0) + 0.5).to_u64()
+        let whole = tenths / 10u64
+        let fraction = tenths % 10u64
+        "${whole}.${fraction}"
+    }
+}
+
+priv fn pct(value: f64) -> str {
+    let number = dec(value)
+    "${number}%"
+}
+
+priv fn gib(bytes: u64) -> str {
+    let tenths = (bytes * 10u64) / 1073741824u64
+    let whole = tenths / 10u64
+    let fraction = tenths % 10u64
+    "${whole}.${fraction} GiB"
+}
+
+priv fn mwh(value: u64) -> str {
+    if value >= 1000u64 {
+        let number = dec(value.to_f64() / 1000.0)
+        "${number} Wh"
+    } else {
+        "${value} mWh"
+    }
+}
+
+priv fn bytes_text(bytes: u64) -> str {
+    if bytes < 1024u64 {
+        "${bytes} B"
+    } else if bytes < 1048576u64 {
+        let number = dec(bytes.to_f64() / 1024.0)
+        "${number} KiB"
+    } else if bytes < 1073741824u64 {
+        let number = dec(bytes.to_f64() / 1048576.0)
+        "${number} MiB"
+    } else if bytes < 1099511627776u64 {
+        let number = dec(bytes.to_f64() / 1073741824.0)
+        "${number} GiB"
+    } else {
+        let number = dec(bytes.to_f64() / 1099511627776.0)
+        "${number} TiB"
+    }
+}
+
+priv fn rate_text(bytes_per_second: f64) -> str {
+    if bytes_per_second < 0.0 {
+        "0.0 B/s"
+    } else if bytes_per_second < 1024.0 {
+        let number = dec(bytes_per_second)
+        "${number} B/s"
+    } else if bytes_per_second < 1048576.0 {
+        let number = dec(bytes_per_second / 1024.0)
+        "${number} KiB/s"
+    } else if bytes_per_second < 1073741824.0 {
+        let number = dec(bytes_per_second / 1048576.0)
+        "${number} MiB/s"
+    } else {
+        let number = dec(bytes_per_second / 1073741824.0)
+        "${number} GiB/s"
+    }
+}
+
+priv fn link_text(bits: u64) -> str {
+    if bits == 0u64 {
+        "Unknown"
+    } else if bits >= 1000000000u64 {
+        let number = dec(bits.to_f64() / 1000000000.0)
+        "${number} Gbps"
+    } else if bits >= 1000000u64 {
+        let number = dec(bits.to_f64() / 1000000.0)
+        "${number} Mbps"
+    } else if bits >= 1000u64 {
+        let number = dec(bits.to_f64() / 1000.0)
+        "${number} Kbps"
+    } else {
+        "${bits} bps"
+    }
+}
+
+priv fn bool_text(value: Option<bool>) -> str {
+    match value {
+        .Some(true) => "Yes",
+        .Some(false) => "No",
+        .None => "Unavailable",
+    }
+}
+
+priv fn stat(mut out: str, label: str, value: str) {
+    out.push("<div class=\"card\"><div class=\"k\">")
+    out.push(escape_html(label))
+    out.push("</div><div class=\"v\">")
+    out.push(escape_html(value))
+    out.push("</div></div>\n")
+}
+
+priv fn row_html(mut out: str, label: str, value_html: str) {
+    out.push("<tr><th>")
+    out.push(escape_html(label))
+    out.push("</th><td class=\"r\">")
+    out.push(value_html)
+    out.push("</td></tr>\n")
+}
+
+priv fn row_text(mut out: str, label: str, value: str) {
+    row_html(mut out, label, escape_html(value))
+}
+
+priv fn sev_class(severity: inspector.diagnostics.Severity) -> str {
+    match severity {
+        .Low => "Low",
+        .Medium => "Medium",
+        .High => "High",
+        .Critical => "Critical",
+    }
+}
+
+pub fn render_html(
+    report: inspector.diagnostics.DiagnosticReport,
+    cpu: inspector.detect.CpuInfo,
+    machine: inspector.detect.MachineInfo,
+    snapshot: inspector.monitor.SystemSnapshot,
+) -> str {
+    let out = std.text.with_capacity(8192u64)
+    out.push("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Blood System Inspector - System Report</title>\n<style>")
+    out.push(":root{color-scheme:dark}body{margin:0;background:#0a0a0a;color:#e3e1dd;font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}main{max-width:980px;margin:0 auto;padding:40px 24px 64px}h1{font:700 34px/1.1 system-ui,'Segoe UI',Arial,sans-serif;letter-spacing:-.02em;color:#dc1f3a;margin:0}h1 span{color:#fff;font-weight:600}h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#fff;margin:34px 0 10px;border-bottom:1px solid #2e2b28;padding-bottom:8px}h3{font-size:14px;margin:0 0 8px;color:#fff}.muted{color:#8a8782}.card{border:1px solid #2e2b28;background:#131211;padding:16px 18px;margin:12px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}.k{color:#8a8782;font-size:11px;text-transform:uppercase;letter-spacing:.06em}.v{font:700 22px/1.2 system-ui,'Segoe UI',Arial,sans-serif;color:#fff;margin-top:4px;word-break:break-word}table{width:100%;border-collapse:collapse}td,th{padding:7px 0;border-bottom:1px solid #201e1c;text-align:left;vertical-align:top}th{color:#8a8782;font-weight:400;width:36%}td.r{text-align:right}tr:last-child td,tr:last-child th{border-bottom:0}.badge{font-size:11px;font-weight:700;padding:1px 6px;margin-right:8px}.Critical,.High{background:#ff4258;color:#0a0a0a}.Medium{background:#d1bc8c;color:#0a0a0a}.Low{background:#2e2b28;color:#e3e1dd}.finding{margin:10px 0;padding:12px 14px;border:1px solid #2e2b28;background:#131211}.finding p{margin:6px 0 0}footer{margin-top:40px;color:#686868;font-size:12px}</style></head><body><main>\n")
+    out.push("<h1>BLOOD <span>System Inspector</span></h1>\n<p class=\"muted\">System Report &middot; generated at Unix time ")
+    out.push(std.text.show(report.generated_at_unix))
+    out.push("</p>\n")
+
+    let cpu_usage_text: str = match snapshot.cpu.usage_percent {
+        .Some(value) => pct(value),
+        .None => "Unavailable",
+    }
+    let cpu_temp_text: str = match snapshot.cpu.temperature_c {
+        .Some(value) => {
+            let number = dec(value)
+            "${number} C (ACPI zone)"
+        },
+        .None => "Unavailable",
+    }
+    let mem_text: str = match snapshot.memory {
+        .Some(memory) => {
+            let usage = pct(memory.usage_percent)
+            let used = gib(memory.used_bytes)
+            let total = gib(memory.total_bytes)
+            "${usage} (${used} of ${total})"
+        },
+        .None => "Unavailable",
+    }
+    let power_text: str = match snapshot.power {
+        .Some(power) => {
+            if power.battery_present {
+                match power.battery_percent {
+                    .Some(percent) => {
+                        let text = std.text.show(percent)
+                        "${text}% battery"
+                    },
+                    .None => "Battery present",
+                }
+            } else {
+                "No battery"
+            }
+        },
+        .None => "Unavailable",
+    }
+    let diag_text: str = match report.highest_severity() {
+        .Some(severity) => severity.label(),
+        .None => "No issues detected",
+    }
+    out.push("<section class=\"grid\">\n")
+    stat(mut out, "CPU", opt_text(cpu.model))
+    stat(mut out, "CPU usage", cpu_usage_text)
+    stat(mut out, "CPU temperature", cpu_temp_text)
+    stat(mut out, "Memory", mem_text)
+    stat(mut out, "Power", power_text)
+    stat(mut out, "Diagnostics", diag_text)
+    out.push("</section>\n")
+
+    out.push("<h2>Diagnostics</h2>\n")
+    if report.findings.len() == 0u64 {
+        out.push("<p class=\"muted\">No issues detected by the current diagnostic rules.</p>\n")
+    } else {
+        for finding in report.findings {
+            out.push("<div class=\"finding\"><span class=\"badge ")
+            out.push(sev_class(finding.severity))
+            out.push("\">")
+            out.push(escape_html(finding.severity.label()))
+            out.push("</span><strong>")
+            out.push(escape_html(finding.title))
+            out.push("</strong> <span class=\"muted\">(")
+            out.push(escape_html(finding.category.label()))
+            out.push(")</span><p>")
+            out.push(escape_html(finding.explanation))
+            out.push("</p><p class=\"muted\">Recommendation: ")
+            out.push(escape_html(finding.recommendation))
+            out.push("</p></div>\n")
+        }
+    }
+
+    out.push("<h2>System</h2>\n<div class=\"card\"><table>\n")
+    row_text(mut out, "Manufacturer", opt_text(machine.manufacturer))
+    row_text(mut out, "Model", opt_text(machine.model))
+    row_text(mut out, "Windows", opt_text(machine.windows_product))
+    row_text(mut out, "Windows version", opt_text(machine.windows_version))
+    let build_text: str = match machine.windows_build {
+        .Some(build) => match machine.windows_ubr {
+            .Some(ubr) => {
+                let u = std.text.show(ubr)
+                "${build}.${u}"
+            },
+            .None => build.clone(),
+        },
+        .None => "Unavailable",
+    }
+    row_text(mut out, "Windows build", build_text)
+    row_text(mut out, "Architecture", cpu.architecture.label())
+    row_text(mut out, "Logical processors", std.text.show(cpu.logical_processors))
+    row_text(mut out, "BIOS vendor", opt_text(machine.bios_vendor))
+    row_text(mut out, "BIOS version", opt_text(machine.bios_version))
+    row_text(mut out, "BIOS date", opt_text(machine.bios_date))
+    row_text(mut out, "Board vendor", opt_text(machine.board_vendor))
+    row_text(mut out, "Board product", opt_text(machine.board_product))
+    out.push("</table></div>\n")
+
+    out.push("<h2>Power</h2>\n<div class=\"card\"><table>\n")
+    match snapshot.power {
+        .Some(power) => {
+            row_text(mut out, "AC online", bool_text(power.ac_online))
+            row_text(mut out, "Battery present", if power.battery_present { "Yes" } else { "No" })
+            let percent_text: str = match power.battery_percent {
+                .Some(value) => {
+                    let text = std.text.show(value)
+                    "${text}%"
+                },
+                .None => "Unavailable",
+            }
+            row_text(mut out, "Charge", percent_text)
+            row_text(mut out, "Charging", bool_text(power.charging))
+            let time_text: str = match power.battery_time_seconds {
+                .Some(seconds) => {
+                    let hours = seconds / 3600u64
+                    let minutes = (seconds % 3600u64) / 60u64
+                    "${hours}h ${minutes}m"
+                },
+                .None => "Unavailable",
+            }
+            row_text(mut out, "Time remaining", time_text)
+            let design_text: str = match power.design_capacity_mwh {
+                .Some(value) => mwh(value),
+                .None => "Unavailable",
+            }
+            row_text(mut out, "Design capacity", design_text)
+            let full_text: str = match power.full_charge_capacity_mwh {
+                .Some(value) => mwh(value),
+                .None => "Unavailable",
+            }
+            row_text(mut out, "Full charge capacity", full_text)
+            let current_text: str = match power.current_capacity_mwh {
+                .Some(value) => mwh(value),
+                .None => "Unavailable",
+            }
+            row_text(mut out, "Current capacity", current_text)
+            let health_text: str = match power.health_percent {
+                .Some(value) => pct(value),
+                .None => "Unavailable",
+            }
+            row_text(mut out, "Battery health", health_text)
+            let rate_text: str = match power.rate_mw {
+                .Some(value) => {
+                    let text = std.text.show(value)
+                    "${text} mW"
+                },
+                .None => "Unavailable",
+            }
+            row_text(mut out, "Power rate", rate_text)
+            let voltage_text: str = match power.voltage_mv {
+                .Some(value) => {
+                    let text = std.text.show(value)
+                    "${text} mV"
+                },
+                .None => "Unavailable",
+            }
+            row_text(mut out, "Voltage", voltage_text)
+            let cycles_text: str = match power.cycle_count {
+                .Some(value) => std.text.show(value),
+                .None => "Unavailable",
+            }
+            row_text(mut out, "Cycle count", cycles_text)
+        },
+        .None => row_text(mut out, "Power", "Unavailable"),
+    }
+    out.push("</table></div>\n")
+
+    out.push("<h2>Memory</h2>\n<div class=\"card\"><table>\n")
+    match snapshot.memory {
+        .Some(memory) => {
+            row_text(mut out, "Total installed", gib(memory.total_bytes))
+            row_text(mut out, "Used", gib(memory.used_bytes))
+            row_text(mut out, "Available", gib(memory.available_bytes))
+            row_text(mut out, "Usage", pct(memory.usage_percent))
+        },
+        .None => row_text(mut out, "Memory", "Unavailable"),
+    }
+    out.push("</table></div>\n")
+
+    out.push("<h2>Graphics</h2>\n")
+    if snapshot.gpus.len() == 0u64 {
+        out.push("<p class=\"muted\">No hardware GPU adapters detected.</p>\n")
+    }
+    for gpu in snapshot.gpus {
+        out.push("<div class=\"card\"><h3>")
+        out.push(escape_html(gpu.name))
+        out.push("</h3><table>\n")
+        row_text(mut out, "Vendor", gpu.vendor.label())
+        row_text(mut out, "Driver version", opt_text(gpu.driver_version))
+        row_text(mut out, "Driver date", opt_text(gpu.driver_date))
+        row_text(mut out, "Dedicated memory", gib(gpu.dedicated_video_memory_bytes))
+        row_text(mut out, "Shared memory", gib(gpu.shared_system_memory_bytes))
+        let util_text: str = match gpu.utilization_percent {
+            .Some(value) => pct(value),
+            .None => "Unavailable",
+        }
+        row_text(mut out, "Utilization", util_text)
+        let used_text: str = match gpu.memory_used_bytes {
+            .Some(bytes) => bytes_text(bytes),
+            .None => "Unavailable",
+        }
+        row_text(mut out, "Memory used", used_text)
+        let temp_text: str = match gpu.temperature_c {
+            .Some(value) => {
+                let number = dec(value)
+                "${number} C"
+            },
+            .None => "Unavailable",
+        }
+        row_text(mut out, "Temperature", temp_text)
+        let fan_text: str = match gpu.fan_percent {
+            .Some(value) => {
+                let text = std.text.show(value)
+                "${text}%"
+            },
+            .None => "Unavailable",
+        }
+        row_text(mut out, "Fan", fan_text)
+        out.push("</table></div>\n")
+    }
+
+    out.push("<h2>Storage</h2>\n")
+    if snapshot.drives.len() == 0u64 {
+        out.push("<p class=\"muted\">No storage volumes detected.</p>\n")
+    }
+    for drive in snapshot.drives {
+        out.push("<div class=\"card\"><h3>")
+        out.push(escape_html(drive.root))
+        out.push("</h3><table>\n")
+        row_text(mut out, "Type", drive.kind.label())
+        row_text(mut out, "Filesystem", opt_text(drive.filesystem))
+        let total_text: str = match drive.total_bytes {
+            .Some(bytes) => gib(bytes),
+            .None => "Unavailable",
+        }
+        row_text(mut out, "Total capacity", total_text)
+        let used_text: str = match drive.used_bytes {
+            .Some(bytes) => gib(bytes),
+            .None => "Unavailable",
+        }
+        row_text(mut out, "Used", used_text)
+        let free_text: str = match drive.available_bytes {
+            .Some(bytes) => gib(bytes),
+            .None => "Unavailable",
+        }
+        row_text(mut out, "Available", free_text)
+        let usage_text: str = match drive.usage_percent {
+            .Some(value) => pct(value),
+            .None => "Unavailable",
+        }
+        row_text(mut out, "Usage", usage_text)
+        row_text(mut out, "Space status", drive.space_status.label())
+        row_text(mut out, "Physical model", opt_text(drive.physical_model))
+        row_text(mut out, "Bus type", drive.bus_type.label())
+        match drive.health {
+            .Some(health) => {
+                row_text(mut out, "Health", health.status.label())
+                row_text(mut out, "Health source", health.source.label())
+                let h_temp: str = match health.temperature_c {
+                    .Some(value) => {
+                        let number = dec(value)
+                        "${number} C"
+                    },
+                    .None => "Unavailable",
+                }
+                row_text(mut out, "Drive temperature", h_temp)
+                let wear_text: str = match health.wear_percent {
+                    .Some(value) => {
+                        let text = std.text.show(value)
+                        "${text}%"
+                    },
+                    .None => "Unavailable",
+                }
+                row_text(mut out, "Wear", wear_text)
+                let hours_text: str = match health.power_on_hours {
+                    .Some(value) => {
+                        let text = std.text.show(value)
+                        "${text} h"
+                    },
+                    .None => "Unavailable",
+                }
+                row_text(mut out, "Power-on hours", hours_text)
+            },
+            .None => row_text(mut out, "Health", "Unavailable"),
+        }
+        out.push("</table></div>\n")
+    }
+
+    out.push("<h2>Network</h2>\n")
+    if snapshot.network.len() == 0u64 {
+        out.push("<p class=\"muted\">No network adapters detected.</p>\n")
+    }
+    for adapter in snapshot.network {
+        out.push("<div class=\"card\"><h3>")
+        out.push(escape_html(adapter.name))
+        out.push("</h3><table>\n")
+        row_text(mut out, "Kind", adapter.kind.label())
+        row_text(mut out, "Status", if adapter.is_up { "Up" } else { "Down" })
+        row_text(mut out, "IPv4 address", opt_text(adapter.ipv4))
+        row_text(mut out, "MAC address", opt_text(adapter.mac))
+        row_text(mut out, "Link speed", link_text(adapter.link_speed_bps))
+        row_html(mut out, "Total received", escape_html(bytes_text(adapter.receive_bytes)))
+        row_html(mut out, "Total transmitted", escape_html(bytes_text(adapter.transmit_bytes)))
+        let down_text: str = match adapter.download_bps {
+            .Some(rate) => rate_text(rate),
+            .None => "Unavailable",
+        }
+        row_text(mut out, "Download rate", down_text)
+        let up_text: str = match adapter.upload_bps {
+            .Some(rate) => rate_text(rate),
+            .None => "Unavailable",
+        }
+        row_text(mut out, "Upload rate", up_text)
+        out.push("</table></div>\n")
+    }
+
+    out.push("<footer>Generated by Blood System Inspector. CPU temperature uses the Windows ACPI thermal zone (best effort, not a CPU die sensor).</footer>\n</main></body></html>\n")
+    out
+}
+

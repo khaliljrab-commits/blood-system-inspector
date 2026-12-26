@@ -1,0 +1,110 @@
+namespace inspector.settings
+
+test "settings serialization roundtrip" {
+    let prefs = AlertPreferences {}
+    let prefs = prefs.adjust_threshold(.Cpu, -15i32).adjust_seconds(.Cpu, -2i32).set_enabled(.Cpu, false)
+    let strict = AppSettings {
+        threshold_profile: .Strict,
+        sample_interval: .TwoSeconds,
+        ignore_processes: "opencode-cli.exe, Foo.exe",
+        protected_processes: "explorer.exe, System",
+        report_dir: "C:\\Temp\\Inspector Reports",
+        alerts_enabled: false,
+        close_to_tray: false,
+        high_contrast: true,
+        alert_prefs: prefs,
+    }
+    let text = serialize(strict)
+    assert text.contains("profile=Strict")
+    assert text.contains("sample_ms=2000")
+    assert text.contains("report_dir=C:\\Temp\\Inspector Reports")
+    assert text.contains("ignore=opencode-cli.exe, Foo.exe")
+    assert text.contains("protect=explorer.exe, System")
+    assert text.contains("alerts=off")
+    assert text.contains("close_to_tray=off")
+    assert text.contains("high_contrast=on")
+    assert text.contains("alert_cpu=off:70:3")
+    assert text.contains("alert_memory=on:90:5")
+    assert text.contains("alert_temp=on:90:10")
+    let parsed = parse(text)
+    assert parsed.threshold_profile == .Strict
+    assert parsed.sample_interval == .TwoSeconds
+    assert parsed.ignore_processes == "opencode-cli.exe, Foo.exe"
+    assert parsed.protected_processes == "explorer.exe, System"
+    assert parsed.report_dir == "C:\\Temp\\Inspector Reports"
+    assert !parsed.alerts_enabled
+    assert !parsed.close_to_tray
+    assert parsed.high_contrast
+    assert !parsed.alert_prefs.cpu.enabled
+    assert parsed.alert_prefs.cpu.threshold == 70u32
+    assert parsed.alert_prefs.cpu.seconds == 3u32
+    assert parsed.alert_prefs.memory.enabled
+    assert parsed.alert_prefs.memory.threshold == 90u32
+    assert parsed.alert_prefs.temperature.seconds == 10u32
+
+    let relaxed = parse("profile=relaxed\nsample_ms=500\n")
+    assert relaxed.threshold_profile == .Relaxed
+    assert relaxed.sample_interval == .HalfSecond
+    assert relaxed.report_dir.is_empty()
+    assert relaxed.protected_processes.is_empty()
+    assert relaxed.alerts_enabled
+    assert relaxed.close_to_tray
+    assert !relaxed.high_contrast
+    assert relaxed.alert_prefs.temperature.threshold == 90u32
+    assert parse("alerts=on\n").alerts_enabled
+    assert !parse("alerts=0\n").alerts_enabled
+    assert parse("high_contrast=on\n").high_contrast
+    assert !parse("high_contrast=off\n").high_contrast
+    assert !parse("profile=Strict\n").high_contrast
+}
+
+test "sample interval mapping" {
+    assert SampleInterval.HalfSecond.millis() == 500u64
+    assert SampleInterval.OneSecond.millis() == 1000u64
+    assert SampleInterval.TwoSeconds.millis() == 2000u64
+    assert sample_interval_from_ms(500u64) == .HalfSecond
+    assert sample_interval_from_ms(1000u64) == .OneSecond
+    assert sample_interval_from_ms(2000u64) == .TwoSeconds
+    assert sample_interval_from_ms(1234u64) == .OneSecond
+    assert SampleInterval.HalfSecond.label() == "0.5 s"
+}
+
+test "alert rule prefs clamp and parse bounds" {
+    let base = AlertPreferences {}
+    assert base.cpu.threshold == 85u32
+    assert base.cpu.seconds == 5u32
+    assert base.memory.threshold == 90u32
+    assert base.temperature.threshold == 90u32
+    assert base.temperature.seconds == 10u32
+    assert base.disk.threshold == 90u32
+    assert base.battery.threshold == 20u32
+
+    let lowered = base.adjust_threshold(.Cpu, -100i32)
+    assert lowered.cpu.threshold == 5u32
+    let raised = base.adjust_threshold(.Cpu, 100i32)
+    assert raised.cpu.threshold == 99u32
+    let temp_low = base.adjust_threshold(.Temperature, -100i32)
+    assert temp_low.temperature.threshold == 40u32
+    let battery_high = base.adjust_threshold(.Battery, 100i32)
+    assert battery_high.battery.threshold == 50u32
+    let fast = base.adjust_seconds(.Disk, -100i32)
+    assert fast.disk.seconds == 1u32
+    let slow = base.adjust_seconds(.Disk, 1000i32)
+    assert slow.disk.seconds == 300u32
+    let rest = base.adjust_threshold(.Cpu, 5i32)
+    assert rest.memory.threshold == base.memory.threshold
+    assert AlertRule.Cpu.label() == "CPU usage"
+    assert AlertRule.Temperature.unit() == "C"
+    assert AlertRule.Battery.unit() == "%"
+
+    let clamped = parse("alert_cpu=on:999:0\nalert_temp=off:10:1000\nalert_memory=garbage:abc:xyz\n")
+    assert clamped.alert_prefs.cpu.threshold == 99u32
+    assert clamped.alert_prefs.cpu.seconds == 1u32
+    assert !clamped.alert_prefs.temperature.enabled
+    assert clamped.alert_prefs.temperature.threshold == 40u32
+    assert clamped.alert_prefs.temperature.seconds == 300u32
+    assert clamped.alert_prefs.memory.enabled
+    assert clamped.alert_prefs.memory.threshold == 90u32
+    assert clamped.alert_prefs.memory.seconds == 5u32
+}
+

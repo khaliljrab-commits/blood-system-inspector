@@ -1,0 +1,31 @@
+/// FFI surface for the minimal Windows shell shim (`native/shell_win.c`).
+namespace inspector.platform
+
+/// Tray icon/menu, balloon notifications, clipboard text, opening folders, filename stamps,
+/// single-instance guard, append-only logging writes, work-area sizing, window icon,
+/// and start-with-Windows registration.
+pub shareable extern service ShellNative {
+    fn notify(title: std.ffi.CStr, body: std.ffi.CStr, severity: i32) -> i32 = "inspector_notify";
+    fn notify_shutdown() -> () = "inspector_notify_shutdown";
+    fn clipboard_set(text: std.ffi.CStr) -> i32 = "inspector_clipboard_set";
+    fn open_folder(path: std.ffi.CStr) -> i32 = "inspector_open_folder";
+    fn local_stamp(@ptr buf: [u8], cap: u32) -> i32 = "inspector_local_stamp";
+    fn single_instance() -> i32 = "inspector_single_instance";
+    fn append_text(path: std.ffi.CStr, text: std.ffi.CStr) -> i32 = "inspector_append_text";
+    fn work_area(mut out_w: u32, mut out_h: u32) -> i32 = "inspector_work_area";
+    fn apply_icon() -> () = "inspector_apply_icon";
+    fn tray_init() -> i32 = "inspector_tray_init";
+    fn tray_exit_requested() -> i32 = "inspector_tray_exit_requested";
+    fn tray_tip(text: std.ffi.CStr) -> i32 = "inspector_tray_tip";
+    fn tray_snooze_minutes() -> i32 = "inspector_tray_snooze_minutes";
+    fn hide_window() -> () = "inspector_hide_window";
+    fn startup_enabled() -> i32 = "inspector_startup_enabled";
+    fn set_startup(enable: i32) -> i32 = "inspector_set_startup";
+    fn started_minimized() -> i32 = "inspector_started_minimized";
+    fn high_contrast_active() -> i32 = "inspector_high_contrast_active";
+    fn set_mini_mode(enable: i32) -> i32 = "inspector_set_mini_mode";
+    fn mini_mode_active() -> i32 = "inspector_mini_mode_active";
+    fn tray_mini_requested() -> i32 = "inspector_tray_mini_requested";
+}
+
+
